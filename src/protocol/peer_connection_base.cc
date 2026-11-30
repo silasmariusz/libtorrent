@@ -349,8 +349,11 @@ PeerConnectionBase::load_up_chunk() {
   if (preload_type == 0 || preload_size < memory_manager->preload_min_size())
     return;
 
+  // A chunk preloaded in the last 60 s holds what other peers asked for,
+  // so the blocks this peer asks for are still preloaded.
   if (m_up.chunk.object()->time_preloaded() + 60s >= this_thread::cached_time()) {
     memory_manager->increment_stats_not_preloaded();
+    up_chunk_preload(preload_type);
     return;
   }
 
