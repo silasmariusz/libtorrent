@@ -2,6 +2,7 @@
 
 #include "protocol/peer_connection_base.h"
 
+#include <algorithm>
 #include <cstdio>
 
 #include "data/chunk_iterator.h"
@@ -334,11 +335,13 @@ PeerConnectionBase::load_up_chunk() {
 
   m_incore_continous = true;
 
-  // Also check if we've already preloaded in the recent past, even
-  // past unmaps.
+  // Preload what the peer has asked for in this chunk, not the rest of
+  // the chunk. Also check if we've already preloaded in the recent past,
+  // even past unmaps.
   auto* memory_manager = runtime::memory_manager();
   auto  preload_type   = memory_manager->preload_type();
-  auto  preload_size   = m_up.chunk.chunk()->chunk_size() - m_up.piece.offset();
+  auto  preload_end    = std::min(m_peer_chunks.upload_queue_end(m_up.piece), m_up.chunk.chunk()->chunk_size());
+  auto  preload_size   = preload_end - m_up.piece.offset();
 
   if (preload_type == 0 || preload_size < memory_manager->preload_min_size())
     return;
@@ -358,7 +361,7 @@ PeerConnectionBase::load_up_chunk() {
   memory_manager->increment_stats_preloaded();
 
   m_up.chunk.object()->set_time_preloaded(this_thread::cached_time());
-  m_up.chunk.chunk()->preload(m_up.piece.offset(), m_up.chunk.chunk()->chunk_size(), (preload_type == 1));
+  m_up.chunk.chunk()->preload(m_up.piece.offset(), preload_size, (preload_type == 1));
 }
 
 void
