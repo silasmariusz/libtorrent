@@ -53,6 +53,10 @@ public:
   uint32_t            max_chunk_size() const         { return m_maxChunkSize; }
   void                set_max_chunk_size(uint32_t v) { m_maxChunkSize = v; }
 
+  // Unused quota kept across updates, at most this much (0: only the last update's quota).
+  uint32_t            max_carry() const              { return m_maxCarry; }
+  void                set_max_carry(uint32_t v)      { m_maxCarry = v; }
+
   uint32_t            node_quota(ThrottleNode* node) const;
   uint32_t            node_used(ThrottleNode* node, uint32_t used);  // both node_used functions
   uint32_t            node_used_unthrottled(uint32_t used);          // return the "used" argument
@@ -83,6 +87,7 @@ private:
 
   uint32_t            m_minChunkSize{2 << 10};
   uint32_t            m_maxChunkSize{16 << 10};
+  uint32_t            m_maxCarry{0};
 
   Rate                m_rateSlow{60};
 

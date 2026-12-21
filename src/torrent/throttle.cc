@@ -56,6 +56,9 @@ Throttle::set_max_rate(uint64_t v) {
   m_throttleList->set_min_chunk_size(calculate_min_chunk_size());
   m_throttleList->set_max_chunk_size(calculate_max_chunk_size());
 
+  // Carry up to one second of quota, as much as a whole-second tick handed out at once.
+  m_throttleList->set_max_carry(std::min<uint64_t>(v, UINT32_MAX));
+
   if (!m_ptr()->is_root())
     return;
 

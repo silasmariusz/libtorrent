@@ -93,13 +93,13 @@ ThrottleList::update_quota(uint32_t quota) {
     m_splitActive++;
   }
 
-  // Use 'quota' as an upper bound to avoid accumulating unused quota
-  // over time. Return actually used amount of quota.
+  // Keep unused quota up to max_carry(), at least 'quota'. Return actually used amount of quota.
   int32_t used = quota;
+  uint32_t keep = std::max(quota, m_maxCarry);
 
-  if (m_unallocatedQuota > quota) {
-    used -= m_unallocatedQuota - quota;
-    m_unallocatedQuota = quota;
+  if (m_unallocatedQuota > keep) {
+    used -= m_unallocatedQuota - keep;
+    m_unallocatedQuota = keep;
   }
 
   return used;

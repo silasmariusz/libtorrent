@@ -85,7 +85,8 @@ ThrottleInternal::receive_tick() {
 
   receive_quota(quota, fraction);
 
-  torrent::this_thread::scheduler()->wait_for_ceil_seconds(&m_task_tick, std::chrono::microseconds(calculate_interval()));
+  // Keep the 0.1 to 1 s interval; rounding it up to whole seconds left nodes that ran out idle until the next second.
+  torrent::this_thread::scheduler()->wait_for(&m_task_tick, std::chrono::microseconds(calculate_interval()));
   m_time_last_tick = torrent::this_thread::cached_time();
 }
 
