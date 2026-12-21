@@ -124,9 +124,18 @@ UdpRouter::close() {
       set_socket_address(sa_make_unspec());
     });
 
-  // TODO: Do we just let timeout expire connections, or do we send errors?
+  while (!m_connections.empty()) {
+    auto itr = m_connections.begin();
 
-  // TODO: Send error to all?
+    // Disconnected while resolving the hostname, see disconnect_and_clear_unsafe().
+    if (itr->second.failure == nullptr)
+      disconnect_unsafe(itr);
+    else
+      disconnect_failure_unsafe(itr, ECANCELED, 0);
+  }
+
+  m_write_queue.clear();
+  m_timeout_queue.clear();
 
   LT_LOG("closed udp router", 0);
 }
