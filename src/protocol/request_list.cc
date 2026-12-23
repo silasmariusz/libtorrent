@@ -128,8 +128,16 @@ RequestList::~RequestList() {
 
 std::vector<const Piece*>
 RequestList::delegate(uint32_t maxPieces) {
-  std::vector<BlockTransfer*> transfers = m_delegator->delegate(m_peer_chunks, m_affinity, maxPieces);
+  return queue_transfers(m_delegator->delegate(m_peer_chunks, m_affinity, maxPieces));
+}
 
+std::vector<const Piece*>
+RequestList::delegate_allowed_fast(uint32_t maxPieces) {
+  return queue_transfers(m_delegator->delegate_allowed_fast(m_peer_chunks, maxPieces));
+}
+
+std::vector<const Piece*>
+RequestList::queue_transfers(const std::vector<BlockTransfer*>& transfers) {
   std::vector<const Piece*> pieces;
 
   if (transfers.empty())
@@ -171,10 +179,15 @@ RequestList::stall_prolonged() {
 
 void
 RequestList::choked() {
-  if (m_queues.empty(bucket_queued) && m_queues.empty(bucket_unordered) && m_queues.empty(bucket_stalled))
+  // The peer still answers the requests for the chunks it allowed, those stay queued.
+  auto first_dropped = std::stable_partition(m_queues.begin(bucket_queued), m_queues.end(bucket_queued), [this](auto* transfer) {
+      return m_peer_chunks->is_allowed_fast(transfer->index());
+    });
+
+  if (first_dropped == m_queues.end(bucket_queued) && m_queues.empty(bucket_unordered) && m_queues.empty(bucket_stalled))
     return;
 
-  move_requests(m_queues, bucket_queued, bucket_choked);
+  move_requests(m_queues, bucket_queued, first_dropped, m_queues.end(bucket_queued), bucket_choked);
   move_requests(m_queues, bucket_unordered, bucket_choked);
   move_requests(m_queues, bucket_stalled, bucket_choked);
 

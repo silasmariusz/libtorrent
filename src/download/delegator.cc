@@ -101,6 +101,36 @@ Delegator::delegate(PeerChunks* peerChunks, std::optional<uint32_t> affinity, ui
   return new_transfers;
 }
 
+std::vector<BlockTransfer*>
+Delegator::delegate_allowed_fast(PeerChunks* peerChunks, uint32_t maxPieces) {
+  std::vector<BlockTransfer*> new_transfers;
+
+  for (auto index : *peerChunks->allowed_fast()) {
+    if (new_transfers.size() >= maxPieces)
+      break;
+
+    // A peer can allow chunks it doesn't have yet.
+    if (!peerChunks->bitfield()->get(index))
+      continue;
+
+    auto       itr        = m_transfers.find(index);
+    BlockList* block_list = itr != m_transfers.end() ? *itr : nullptr;
+
+    if (block_list == nullptr) {
+      auto pick = m_slot_chunk_find_wanted(index);
+
+      if (pick.index == ChunkSelector::invalid_chunk)
+        continue;
+
+      block_list = insert_new_chunk(pick, peerChunks);
+    }
+
+    delegate_from_blocklist(new_transfers, maxPieces, block_list, peerChunks->peer_info());
+  }
+
+  return new_transfers;
+}
+
 void
 Delegator::delegate_new_chunks(std::vector<BlockTransfer*> &transfers, uint32_t maxPieces, PeerChunks* pc) {
   // Find new chunks and if successful, add all possible pieces into `transfers`
@@ -110,17 +140,22 @@ Delegator::delegate_new_chunks(std::vector<BlockTransfer*> &transfers, uint32_t 
     if (pick.index == ChunkSelector::invalid_chunk)
       return;
 
-    auto itr = m_transfers.insert(Piece(pick.index, 0, m_slot_chunk_size(pick.index)), block_size);
-
-    (*itr)->set_by_seeder(pc->is_seeder());
-
-    if (pick.high)
-      (*itr)->set_priority(PRIORITY_HIGH);
-    else
-      (*itr)->set_priority(PRIORITY_NORMAL);
-
-    delegate_from_blocklist(transfers, maxPieces, *itr, pc->peer_info());
+    delegate_from_blocklist(transfers, maxPieces, insert_new_chunk(pick, pc), pc->peer_info());
   }
+}
+
+BlockList*
+Delegator::insert_new_chunk(ChunkSelector::find_result pick, PeerChunks* pc) {
+  auto itr = m_transfers.insert(Piece(pick.index, 0, m_slot_chunk_size(pick.index)), block_size);
+
+  (*itr)->set_by_seeder(pc->is_seeder());
+
+  if (pick.high)
+    (*itr)->set_priority(PRIORITY_HIGH);
+  else
+    (*itr)->set_priority(PRIORITY_NORMAL);
+
+  return *itr;
 }
 
 void
