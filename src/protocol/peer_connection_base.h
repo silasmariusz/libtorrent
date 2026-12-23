@@ -110,6 +110,10 @@ protected:
   void                read_request_piece(const Piece& p);
   void                read_cancel_piece(const Piece& p);
 
+  // Reads the body of a fast extension message, returns false if it isn't all in the buffer yet.
+  bool                read_fast_message(ProtocolBase::Protocol command);
+  void                read_rejected_request(const Piece& p);
+
   void                write_prepare_piece();
   void                write_prepare_extension(int type, const DataBuffer& message);
 

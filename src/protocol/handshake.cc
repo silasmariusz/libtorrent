@@ -646,6 +646,24 @@ Handshake::read_bitfield() {
   return m_readPos == m_bitfield.size_bytes();
 }
 
+// The fast extension's HAVE_ALL and HAVE_NONE take the place of the bitfield.
+void
+Handshake::read_have_all_or_none() {
+  if (!m_bitfield.empty() || m_readBuffer.read_32() != 1)
+    throw handshake_error(handshake_failed, e_handshake_invalid_value);
+
+  m_bitfield.set_size_bits(m_download->file_list()->bitfield()->size_bits());
+  m_bitfield.allocate();
+
+  if (m_readBuffer.read_8() == protocol_have_all)
+    m_bitfield.set_all();
+  else
+    m_bitfield.unset_all();
+
+  // All of the bitfield is known, so read_bitfield() has nothing left to read.
+  m_readPos = m_bitfield.size_bytes();
+}
+
 bool
 Handshake::read_extension() {
   if (m_readBuffer.peek_32() > m_readBuffer.reserved())
@@ -903,6 +921,11 @@ restart:
         std::memcpy(m_bitfield.begin(), m_readBuffer.position(), m_readPos);
         m_readBuffer.consume(m_readPos);
 
+        m_state = READ_BITFIELD;
+
+      } else if (m_peerInfo->supports_fast() &&
+                 (m_readBuffer.peek_8_at(4) == protocol_have_all || m_readBuffer.peek_8_at(4) == protocol_have_none)) {
+        read_have_all_or_none();
         m_state = READ_BITFIELD;
 
       } else if (m_readBuffer.peek_8_at(4) == protocol_extension && m_extensions->is_initial_handshake()) {

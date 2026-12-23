@@ -844,6 +844,68 @@ PeerConnectionBase::read_cancel_piece(const Piece& p) {
   }
 }
 
+bool
+PeerConnectionBase::read_fast_message(ProtocolBase::Protocol command) {
+  if (!m_peerInfo->supports_fast())
+    throw communication_error("Received a fast extension message from a peer that doesn't support it.");
+
+  switch (command) {
+  case ProtocolBase::HAVE_NONE:
+    // A peer that got the metadata of a magnet link while connected sends this late.
+    if (!m_peer_chunks.bitfield()->is_all_unset())
+      throw communication_error("Received HAVE_NONE from a peer that has pieces.");
+
+    return true;
+
+  case ProtocolBase::SUGGEST_PIECE:
+    // The chunk selector already picks the pieces the swarm needs the most.
+    if (!m_down.protocol->can_read_suggest_piece_body())
+      return false;
+
+    m_down.protocol->buffer()->read_32();
+    return true;
+
+  case ProtocolBase::ALLOWED_FAST:
+    if (!m_down.protocol->can_read_allowed_fast_body())
+      return false;
+
+    m_down.protocol->buffer()->read_32();
+    return true;
+
+  case ProtocolBase::REJECT_REQUEST:
+    if (!m_down.protocol->can_read_reject_request_body())
+      return false;
+
+    read_rejected_request(m_down.protocol->read_request());
+    return true;
+
+  default:
+    throw communication_error("Received a fast extension message out of order.");
+  }
+}
+
+// The block is free for the other peers from here on. This peer isn't asked for more until its next
+// piece or keepalive tick, as an immediate request could be for the piece it just rejected.
+void
+PeerConnectionBase::read_rejected_request(const Piece& p) {
+  if (!request_list()->rejected(p)) {
+    LT_LOG_PIECE_EVENTS("(down) reject_ignored %" PRIu32 " %" PRIu32 " %" PRIu32,
+                        p.index(), p.offset(), p.length());
+    return;
+  }
+
+  LT_LOG_PIECE_EVENTS("(down) rejected %" PRIu32 " %" PRIu32 " %" PRIu32,
+                      p.index(), p.offset(), p.length());
+
+  if (!request_list()->queued_empty())
+    return;
+
+  down_chunk_release();
+
+  if (!m_down.is_local_unchoked())
+    m_down.protocol->throttle()->erase(m_peer_chunks.download_throttle());
+}
+
 void
 PeerConnectionBase::write_prepare_piece() {
   m_up.piece = m_peer_chunks.upload_queue()->pop_front();
