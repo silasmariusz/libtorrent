@@ -114,6 +114,11 @@ protected:
   bool                read_fast_message(ProtocolBase::Protocol command);
   void                read_rejected_request(const Piece& p);
 
+  // A peer with the fast extension gets an answer to every request, the piece or a reject.
+  void                reject_request(const Piece& p);
+  void                reject_upload_queue();
+  void                write_rejected_requests();
+
   void                write_prepare_piece();
   void                write_prepare_extension(int type, const DataBuffer& message);
 

@@ -1,6 +1,7 @@
 #ifndef LIBTORRENT_PROTOCOL_PEER_CHUNKS_H
 #define LIBTORRENT_PROTOCOL_PEER_CHUNKS_H
 
+#include <deque>
 #include <list>
 
 #include "net/throttle_node.h"
@@ -37,6 +38,9 @@ public:
   const auto*         upload_queue() const          { return &m_uploadQueue; }
   auto*               cancel_queue()                { return &m_cancelQueue; }
 
+  // The peer's requests that will not be answered with a piece, one reject each.
+  auto*               reject_queue()                { return &m_reject_queue; }
+
   // Timer used to figure out what HAVE_PIECE messages have not been
   // sent.
   std::chrono::microseconds have_timer() const                          { return m_have_timer; }
@@ -61,6 +65,7 @@ private:
 
   piece_list_type     m_uploadQueue;
   piece_list_type     m_cancelQueue;
+  std::deque<Piece>   m_reject_queue;
 
   std::chrono::microseconds m_have_timer{};
 

@@ -17,6 +17,17 @@ class test_fast_extension : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_late_have_none);
   CPPUNIT_TEST(test_message_without_support_closes);
 
+  CPPUNIT_TEST(test_handshake_sets_reserved_bit);
+  CPPUNIT_TEST(test_handshake_sends_have_all_or_none);
+  CPPUNIT_TEST(test_handshake_sends_bitfield);
+
+  CPPUNIT_TEST(test_choke_rejects_upload_queue);
+  CPPUNIT_TEST(test_refused_requests_are_rejected);
+  CPPUNIT_TEST(test_canceled_request_is_rejected);
+  CPPUNIT_TEST(test_unchoke_waits_for_rejects);
+  CPPUNIT_TEST(test_no_rejects_without_support);
+  CPPUNIT_TEST(test_too_many_unread_rejects_close);
+
   CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -33,4 +44,15 @@ public:
   void test_suggest_and_allowed_fast_are_read();
   void test_late_have_none();
   void test_message_without_support_closes();
+
+  void test_handshake_sets_reserved_bit();
+  void test_handshake_sends_have_all_or_none();
+  void test_handshake_sends_bitfield();
+
+  void test_choke_rejects_upload_queue();
+  void test_refused_requests_are_rejected();
+  void test_canceled_request_is_rejected();
+  void test_unchoke_waits_for_rejects();
+  void test_no_rejects_without_support();
+  void test_too_many_unread_rejects_close();
 };
