@@ -253,14 +253,7 @@ PeerConnection<type>::read_message() {
     if (!m_down.protocol->can_read_request_body())
       break;
 
-    if (!m_up.is_choked()) {
-      write_insert_poll_safe();
-      read_request_piece(m_down.protocol->read_request());
-
-    } else {
-      m_down.protocol->read_request();
-    }
-
+    read_request_piece(m_down.protocol->read_request());
     return true;
 
   case ProtocolBase::PIECE:
@@ -557,7 +550,11 @@ PeerConnection<type>::fill_write_buffer() {
   auto old_end = m_up.protocol->buffer()->end();
 
   // No need to use delayed choke ever.
-  if (m_up.has_pending_choke() && m_up.protocol->can_write_choke()) {
+  //
+  // An unchoke waits for the rejects of the requests before it, else the peer could take one of them
+  // for the answer to a request it makes after the unchoke.
+  if (m_up.has_pending_choke() && m_up.protocol->can_write_choke() &&
+      (m_up.is_choked() || m_peer_chunks.reject_queue()->empty())) {
     m_up.clear_pending_choke();
     m_up.protocol->write_choke(m_up.is_choked());
 
@@ -565,7 +562,7 @@ PeerConnection<type>::fill_write_buffer() {
       m_up.protocol->throttle()->erase(m_peer_chunks.upload_throttle());
       up_chunk_release();
 
-      m_peer_chunks.upload_queue()->clear();
+      reject_upload_queue();
 
       if (m_encrypt_buffer != nullptr) {
         if (m_encrypt_buffer->remaining())
@@ -616,6 +613,8 @@ PeerConnection<type>::fill_write_buffer() {
     while (!m_peer_chunks.cancel_queue()->empty() && m_up.protocol->can_write_cancel())
       m_up.protocol->write_cancel(m_peer_chunks.cancel_queue()->pop_front());
   }
+
+  write_rejected_requests();
 
   if (type == download::Download::CONNECTION_INITIAL_SEED) {
     if (m_up.protocol->can_write_have())
@@ -800,13 +799,16 @@ PeerConnection<download::Download::CONNECTION_INITIAL_SEED>::should_upload() {
   // remove it from the queue to better use our bandwidth on rare chunks.
   while (!m_peer_chunks.upload_queue()->empty() &&
          !m_download->initial_seeding()->should_upload(m_peer_chunks.upload_queue()->front().index()))
-    m_peer_chunks.upload_queue()->pop_front();
+    reject_request(m_peer_chunks.upload_queue()->pop_front());
 
   // If queue ends up empty, choke peer to let it know that it
   // shouldn't wait for the cancelled pieces to be sent.
   if (m_peer_chunks.upload_queue()->empty()) {
     m_download->choke_group()->up_queue()->set_not_queued(this, &m_up.choke);
     m_download->choke_group()->up_queue()->set_queued(this, &m_up.choke);
+
+    // These can be all there is to write in this turn.
+    write_rejected_requests();
 
   // If we're sending the chunk we last offered, adjust bytes left in it.
   } else if (m_peer_chunks.upload_queue()->front().index() == m_data.lastIndex) {
