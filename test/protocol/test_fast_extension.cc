@@ -2,6 +2,7 @@
 
 #include "test/protocol/test_fast_extension.h"
 
+#include <cstring>
 #include <fcntl.h>
 #include <string>
 #include <sys/socket.h>
@@ -54,15 +55,31 @@ constexpr uint32_t chunk_size  = 4 * block_size;
 
 const std::string have_all_message  = bytes("\0\0\0\x01\x0e");
 const std::string have_none_message = bytes("\0\0\0\x01\x0f");
+const std::string keep_alive        = bytes("\0\0\0\0");
+const std::string choke             = bytes("\0\0\0\x01\0");
+const std::string unchoke           = bytes("\0\0\0\x01\x01");
+
+// REQUEST, CANCEL and REJECT REQUEST differ in their id only.
+std::string
+piece_message(ProtocolBase::Protocol command, const Piece& piece) {
+  ProtocolBase protocol;
+
+  if (command == ProtocolBase::REQUEST)
+    protocol.write_request(piece);
+  else if (command == ProtocolBase::CANCEL)
+    protocol.write_cancel(piece);
+  else
+    protocol.write_reject_request(piece);
+
+  return written_bytes(protocol);
+}
 
 // A download with twelve chunks and no files, and the socket pair its one peer is connected with.
 struct download_with_peer {
   download_with_peer() : download(&context) {
-    auto* completed = const_cast<torrent::Bitfield*>(download.file_list()->bitfield());
-
-    completed->set_size_bits(chunk_count);
-    completed->allocate();
-    completed->unset_all();
+    completed()->set_size_bits(chunk_count);
+    completed()->allocate();
+    completed()->unset_all();
 
     download.delegator()->slot_chunk_find() = [](auto*) { return torrent::ChunkSelector::find_result{0, false}; };
     download.delegator()->slot_chunk_size() = [](uint32_t) { return chunk_size; };
@@ -82,6 +99,15 @@ struct download_with_peer {
   void peer_sends(const std::string& message) {
     CPPUNIT_ASSERT_EQUAL(ssize_t(message.size()), ::send(fds[1], message.data(), message.size(), 0));
   }
+
+  std::string peer_receives() {
+    char buffer[8192];
+    auto length = ::recv(fds[1], buffer, sizeof(buffer), MSG_DONTWAIT);
+
+    return length > 0 ? std::string(buffer, length) : std::string();
+  }
+
+  torrent::Bitfield* completed() { return const_cast<torrent::Bitfield*>(download.file_list()->bitfield()); }
 
   torrent::download::DownloadContext context;
   torrent::DownloadProtocol          download;
@@ -111,12 +137,36 @@ public:
 
   bool is_read_done() const { return m_readDone; }
 
+  // The reserved bytes of the handshake written to the peer.
+  std::string written_options() {
+    prepare_handshake();
+    return std::string(reinterpret_cast<const char*>(m_writeBuffer.position()) + 20, 8);
+  }
+
+  // Everything after the handshake, up to where the bitfield itself follows.
+  std::string written_after_peer_id() {
+    std::memcpy(m_options, m_peerInfo->options(), sizeof(m_options));
+
+    m_state               = READ_PEER;
+    m_task_timeout.slot() = [] {};
+    m_writeBuffer.reset();
+    m_readBuffer.write_range(remote_id.begin(), remote_id.end());
+
+    CPPUNIT_ASSERT(read_peer());
+    torrent::this_thread::scheduler()->erase(&m_task_timeout);
+
+    return std::string(reinterpret_cast<const char*>(m_writeBuffer.position()), m_writeBuffer.remaining());
+  }
+
+  bool is_bitfield_written() const { return m_writePos == m_download->file_list()->bitfield()->size_bytes(); }
+
   void read_have_message(const std::string& message) {
     m_readBuffer.write_range(message.begin(), message.end());
     read_have_all_or_none();
   }
 
 private:
+  const std::string     remote_id{"-XX0001-abcdefghijkl"};
   torrent::ThrottleList m_throttle;
 };
 
@@ -153,6 +203,16 @@ public:
   }
 
   using PeerConnectionBase::read_fast_message;
+  using PeerConnectionBase::read_request_piece;
+
+  // What receive_upload_choke() does, without the choke queue.
+  void choke_upload(bool choke) {
+    m_up.schedule_choke();
+    m_up.choke.set_unchoked(!choke);
+  }
+
+  // As above, with the message already sent.
+  void start_unchoked() { m_up.choke.set_unchoked(true); }
 
   ProtocolBase* down_protocol() { return m_down.protocol.get(); }
 
@@ -330,4 +390,179 @@ test_fast_extension::test_message_without_support_closes() {
   for (auto command : {ProtocolBase::SUGGEST_PIECE, ProtocolBase::HAVE_ALL, ProtocolBase::HAVE_NONE,
                        ProtocolBase::REJECT_REQUEST, ProtocolBase::ALLOWED_FAST})
     CPPUNIT_ASSERT_THROW(connection.read_fast_message(command), torrent::communication_error);
+}
+
+void
+test_fast_extension::test_handshake_sets_reserved_bit() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  handshake          outgoing(rig, peer);
+
+  CPPUNIT_ASSERT(outgoing.written_options()[7] & 0x04);
+}
+
+void
+test_fast_extension::test_handshake_sends_have_all_or_none() {
+  download_with_peer rig;
+  remote_peer        fast_peer(true);
+  remote_peer        plain_peer(false);
+
+  {
+    handshake outgoing(rig, fast_peer);
+    CPPUNIT_ASSERT(outgoing.written_after_peer_id() == have_none_message);
+    CPPUNIT_ASSERT(outgoing.is_bitfield_written());
+  }
+  {
+    handshake outgoing(rig, plain_peer);
+    CPPUNIT_ASSERT(outgoing.written_after_peer_id() == keep_alive);
+    CPPUNIT_ASSERT(outgoing.is_bitfield_written());
+  }
+
+  rig.completed()->set_all();
+
+  {
+    handshake outgoing(rig, fast_peer);
+    CPPUNIT_ASSERT(outgoing.written_after_peer_id() == have_all_message);
+    CPPUNIT_ASSERT(outgoing.is_bitfield_written());
+  }
+
+  handshake outgoing(rig, plain_peer);
+  CPPUNIT_ASSERT(outgoing.written_after_peer_id() == bytes("\0\0\0\x03\x05"));
+  CPPUNIT_ASSERT(!outgoing.is_bitfield_written());
+}
+
+void
+test_fast_extension::test_handshake_sends_bitfield() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+
+  rig.completed()->set(2);
+
+  handshake outgoing(rig, peer);
+  CPPUNIT_ASSERT(outgoing.written_after_peer_id() == bytes("\0\0\0\x03\x05"));
+  CPPUNIT_ASSERT(!outgoing.is_bitfield_written());
+}
+
+void
+test_fast_extension::test_choke_rejects_upload_queue() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  connection.start_unchoked();
+
+  // More rejects than fit in the write buffer.
+  std::string rejects;
+
+  for (uint32_t i = 0; i < 40; i++) {
+    Piece piece(i / 4, (i % 4) * block_size, block_size);
+
+    rig.peer_sends(piece_message(ProtocolBase::REQUEST, piece));
+    rejects += piece_message(ProtocolBase::REJECT_REQUEST, piece);
+  }
+
+  connection.event_read();
+  CPPUNIT_ASSERT_EQUAL(size_t{40}, connection.peer_chunks()->upload_queue()->size());
+
+  connection.choke_upload(true);
+  connection.event_write();
+
+  CPPUNIT_ASSERT(connection.peer_chunks()->upload_queue()->empty());
+  CPPUNIT_ASSERT(connection.peer_chunks()->reject_queue()->empty());
+  CPPUNIT_ASSERT(rig.peer_receives() == choke + rejects);
+}
+
+void
+test_fast_extension::test_refused_requests_are_rejected() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  const Piece piece(3, 0, block_size);
+  const Piece too_long(3, 0, (1 << 17) + 1);
+
+  // While choked.
+  rig.peer_sends(piece_message(ProtocolBase::REQUEST, piece));
+  connection.event_read();
+  connection.event_write();
+  CPPUNIT_ASSERT(rig.peer_receives() == piece_message(ProtocolBase::REJECT_REQUEST, piece));
+
+  connection.start_unchoked();
+  connection.read_request_piece(too_long);
+  CPPUNIT_ASSERT_EQUAL(size_t{1}, connection.peer_chunks()->reject_queue()->size());
+  CPPUNIT_ASSERT(connection.peer_chunks()->reject_queue()->front() == too_long);
+
+  // The second of two equal requests has the piece of the first one for its answer.
+  connection.read_request_piece(piece);
+  connection.read_request_piece(piece);
+  CPPUNIT_ASSERT_EQUAL(size_t{1}, connection.peer_chunks()->upload_queue()->size());
+  CPPUNIT_ASSERT_EQUAL(size_t{1}, connection.peer_chunks()->reject_queue()->size());
+}
+
+void
+test_fast_extension::test_canceled_request_is_rejected() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  const Piece piece(3, 0, block_size);
+
+  connection.start_unchoked();
+  rig.peer_sends(piece_message(ProtocolBase::REQUEST, piece) + piece_message(ProtocolBase::CANCEL, piece));
+
+  // Answered already.
+  rig.peer_sends(piece_message(ProtocolBase::CANCEL, Piece(2, 0, block_size)));
+
+  connection.event_read();
+  connection.event_write();
+
+  CPPUNIT_ASSERT(connection.peer_chunks()->upload_queue()->empty());
+  CPPUNIT_ASSERT(rig.peer_receives() == piece_message(ProtocolBase::REJECT_REQUEST, piece));
+}
+
+void
+test_fast_extension::test_unchoke_waits_for_rejects() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  const Piece piece(3, 0, block_size);
+
+  connection.read_request_piece(piece);
+  connection.choke_upload(false);
+  connection.event_write();
+
+  CPPUNIT_ASSERT(rig.peer_receives() == piece_message(ProtocolBase::REJECT_REQUEST, piece) + unchoke);
+}
+
+void
+test_fast_extension::test_no_rejects_without_support() {
+  download_with_peer rig;
+  remote_peer        peer(false);
+  leech_connection   connection(rig, peer);
+
+  const Piece piece(3, 0, block_size);
+
+  connection.read_request_piece(piece);
+  connection.start_unchoked();
+  connection.read_request_piece(piece);
+  connection.choke_upload(true);
+  connection.event_write();
+
+  CPPUNIT_ASSERT(connection.peer_chunks()->upload_queue()->empty());
+  CPPUNIT_ASSERT(rig.peer_receives() == choke);
+}
+
+void
+test_fast_extension::test_too_many_unread_rejects_close() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  const Piece piece(3, 0, block_size);
+
+  for (uint32_t i = 0; i < 2 * torrent::ProtocolExtension::max_request_queue_size; i++)
+    connection.read_request_piece(piece);
+
+  CPPUNIT_ASSERT_THROW(connection.read_request_piece(piece), torrent::communication_error);
 }
