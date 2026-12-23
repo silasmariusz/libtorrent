@@ -18,6 +18,8 @@
 #include "protocol/protocol_base.h"
 #include "test/helpers/network.h"
 #include "torrent/data/block_list.h"
+#include "torrent/download/choke_group.h"
+#include "torrent/download/choke_queue.h"
 #include "torrent/exceptions.h"
 #include "torrent/peer/peer_info.h"
 
@@ -74,18 +76,31 @@ piece_message(ProtocolBase::Protocol command, const Piece& piece) {
   return written_bytes(protocol);
 }
 
-// A download with twelve chunks and no files, and the socket pair its one peer is connected with.
+std::string
+allowed_fast_message(uint8_t index) {
+  return bytes("\0\0\0\x05\x11\0\0\0") + static_cast<char>(index);
+}
+
+// FileList::initialize() is only for the classes that load a torrent.
+struct file_list_access : public torrent::FileList {
+  using FileList::initialize;
+};
+
+// A download with twelve chunks and one file, and the socket pair its one peer is connected with.
 struct download_with_peer {
   download_with_peer() : download(&context) {
-    completed()->set_size_bits(chunk_count);
+    (download.file_list()->*&file_list_access::initialize)(uint64_t{chunk_count} * chunk_size, chunk_size);
     completed()->allocate();
     completed()->unset_all();
 
     download.delegator()->slot_chunk_find() = [](auto*) { return torrent::ChunkSelector::find_result{0, false}; };
     download.delegator()->slot_chunk_size() = [](uint32_t) { return chunk_size; };
+    download.delegator()->slot_chunk_find_wanted() = [](uint32_t index) { return torrent::ChunkSelector::find_result{index, false}; };
 
     download.delegator()->transfer_list()->slot_queued()   = [](uint32_t) {};
     download.delegator()->transfer_list()->slot_canceled() = [](uint32_t) {};
+
+    download.set_choke_group(&choke_group);
 
     CPPUNIT_ASSERT(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
     CPPUNIT_ASSERT(::fcntl(fds[0], F_SETFL, ::fcntl(fds[0], F_GETFL) | O_NONBLOCK) == 0);
@@ -111,6 +126,7 @@ struct download_with_peer {
 
   torrent::download::DownloadContext context;
   torrent::DownloadProtocol          download;
+  torrent::choke_group               choke_group;
   int                                fds[2];
 };
 
@@ -213,6 +229,14 @@ public:
 
   // As above, with the message already sent.
   void start_unchoked() { m_up.choke.set_unchoked(true); }
+
+  // The peer has these chunks and we told it that we want them.
+  void start_interested(std::initializer_list<uint32_t> chunks) {
+    for (auto index : chunks)
+      m_peer_chunks.bitfield()->set(index);
+
+    m_down.mark_interested();
+  }
 
   ProtocolBase* down_protocol() { return m_down.protocol.get(); }
 
@@ -565,4 +589,87 @@ test_fast_extension::test_too_many_unread_rejects_close() {
     connection.read_request_piece(piece);
 
   CPPUNIT_ASSERT_THROW(connection.read_request_piece(piece), torrent::communication_error);
+}
+
+void
+test_fast_extension::test_allowed_fast_is_requested_while_choked() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  connection.start_interested({4});
+
+  // Allowed, but the peer doesn't have it yet.
+  rig.peer_sends(allowed_fast_message(7));
+  connection.event_read();
+  connection.event_write();
+  CPPUNIT_ASSERT(rig.peer_receives().empty());
+
+  // Out of range, ignored.
+  rig.peer_sends(allowed_fast_message(chunk_count));
+  rig.peer_sends(allowed_fast_message(4));
+  connection.event_read();
+  connection.event_write();
+
+  CPPUNIT_ASSERT_EQUAL(size_t{2}, connection.peer_chunks()->allowed_fast()->size());
+  CPPUNIT_ASSERT(rig.peer_receives() == piece_message(ProtocolBase::REQUEST, Piece(4, 0, block_size)) +
+                                        piece_message(ProtocolBase::REQUEST, Piece(4, block_size, block_size)));
+}
+
+void
+test_fast_extension::test_allowed_fast_waits_for_interest_and_slot() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  connection.peer_chunks()->bitfield()->set(4);
+  rig.peer_sends(allowed_fast_message(4));
+  connection.event_read();
+  connection.event_write();
+  CPPUNIT_ASSERT(rig.peer_receives().empty());
+
+  rig.choke_group.down_queue()->set_max_unchoked(0);
+  connection.start_interested({4, 5});
+  rig.peer_sends(allowed_fast_message(5));
+  connection.event_read();
+  connection.event_write();
+  CPPUNIT_ASSERT(rig.peer_receives().empty());
+}
+
+void
+test_fast_extension::test_allowed_fast_stays_requested_after_choke() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  connection.peer_chunks()->bitfield()->set_all();
+  connection.peer_chunks()->insert_allowed_fast(4);
+
+  // Four blocks of the chunk that is allowed and two of another.
+  CPPUNIT_ASSERT_EQUAL(size_t{4}, connection.request_list()->delegate_allowed_fast(6).size());
+  CPPUNIT_ASSERT_EQUAL(size_t{2}, connection.request_list()->delegate(2).size());
+
+  connection.request_list()->choked();
+
+  CPPUNIT_ASSERT_EQUAL(size_t{4}, connection.request_list()->queued_size());
+  CPPUNIT_ASSERT_EQUAL(size_t{2}, connection.request_list()->choked_size());
+  CPPUNIT_ASSERT_EQUAL(uint32_t{4}, connection.request_list()->next_queued_piece().index());
+}
+
+void
+test_fast_extension::test_rejected_allowed_fast_is_not_asked_again() {
+  download_with_peer rig;
+  remote_peer        peer(true);
+  leech_connection   connection(rig, peer);
+
+  connection.start_interested({4});
+  rig.peer_sends(allowed_fast_message(4));
+  connection.event_read();
+  connection.event_write();
+
+  rig.peer_sends(piece_message(ProtocolBase::REJECT_REQUEST, Piece(4, 0, block_size)));
+  connection.event_read();
+
+  CPPUNIT_ASSERT(connection.peer_chunks()->allowed_fast()->empty());
+  CPPUNIT_ASSERT_EQUAL(size_t{1}, connection.request_list()->queued_size());
 }
