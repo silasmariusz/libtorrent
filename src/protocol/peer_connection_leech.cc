@@ -337,6 +337,16 @@ PeerConnection<type>::read_message() {
     m_down.protocol->set_state(ProtocolRead::IDLE);
     return true;
 
+  case ProtocolBase::SUGGEST_PIECE:
+  case ProtocolBase::HAVE_ALL:
+  case ProtocolBase::HAVE_NONE:
+  case ProtocolBase::REJECT_REQUEST:
+  case ProtocolBase::ALLOWED_FAST:
+    if (!read_fast_message(m_down.protocol->last_command()))
+      break;
+
+    return true;
+
   default:
     throw communication_error("Received unsupported message type.");
   }
