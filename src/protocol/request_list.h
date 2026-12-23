@@ -32,6 +32,7 @@ public:
   // Some parameters here, like how fast we are downloading and stuff
   // when we start considering those.
   std::vector<const Piece*>  delegate(uint32_t maxPieces);
+  std::vector<const Piece*>  delegate_allowed_fast(uint32_t maxPieces);
 
   void                 stall_initial();
   void                 stall_prolonged();
@@ -82,6 +83,8 @@ public:
   const BlockTransfer* queued_front() const              { return m_queues.front(bucket_queued); }
 
 private:
+  std::vector<const Piece*>  queue_transfers(const std::vector<BlockTransfer*>& transfers);
+
   void                 delay_remove_choked();
 
   void                 prepare_process_unordered(queues_type::iterator itr);
