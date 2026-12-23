@@ -195,6 +195,25 @@ RequestList::unchoked() {
     torrent::this_thread::scheduler()->erase(&m_delay_remove_choked);
 }
 
+bool
+RequestList::rejected(const Piece& piece) {
+  auto [bucket, itr] = ext::find_if_in_buckets(m_queues, request_list_same_piece(piece));
+
+  if (bucket == queues_type::bucket_count)
+    return false;
+
+  if (bucket == bucket_unordered &&
+      std::distance(m_queues.begin(bucket), itr) < static_cast<std::ptrdiff_t>(m_last_unordered_position))
+    m_last_unordered_position--;
+
+  Block::release(take_request(m_queues, bucket, itr));
+
+  if (m_queues.empty(bucket_choked))
+    torrent::this_thread::scheduler()->erase(&m_delay_remove_choked);
+
+  return true;
+}
+
 void
 RequestList::delay_remove_choked() {
   clear_requests(m_queues, bucket_choked);
