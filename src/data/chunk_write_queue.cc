@@ -311,7 +311,7 @@ ChunkWriteQueue::release_if_written(const ChunkListNode* node) {
   if (itr == m_chunks.end())
     return;
 
-  auto writes = itr->second;
+  decltype(m_chunks)::node_type written;
 
   {
     auto lock = std::scoped_lock(m_mutex);
@@ -319,10 +319,10 @@ ChunkWriteQueue::release_if_written(const ChunkListNode* node) {
     if (itr->second.blocks_left != 0)
       return;
 
-    m_chunks.erase(itr);
+    written = m_chunks.extract(itr);
   }
 
-  writes.chunk_list->release(&writes.handle, ChunkList::release_default);
+  written.mapped().chunk_list->release(&written.mapped().handle, ChunkList::release_default);
 }
 
 // The slot closes the download, which calls remove().
