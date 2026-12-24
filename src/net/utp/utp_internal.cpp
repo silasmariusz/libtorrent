@@ -5277,14 +5277,13 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 		}
 	}
 
-	bool full = conn->is_full();
-	if (full) {
-		// mark the socket as not being writable.
-		conn->state = CS_CONNECTED_FULL;
-	}
+	// Bytes are left over, so the application waits for UTP_STATE_WRITABLE: mark the socket as not
+	// writable, or that never comes. Do not ask is_full() again here. It answers for a full packet,
+	// and while an MTU probe is due the short rest can be too much when a full packet is not.
+	conn->state = CS_CONNECTED_FULL;
 
 	#if UTP_DEBUG_LOGGING
-	conn->log(UTP_LOG_DEBUG, "UTP_Write %u bytes = %s", (uint)bytes, full ? "false" : "true");
+	conn->log(UTP_LOG_DEBUG, "UTP_Write %u bytes = false", (uint)bytes);
 	#endif
 
 	// returns whether or not the socket is still writable
