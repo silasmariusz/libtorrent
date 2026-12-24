@@ -214,6 +214,11 @@ PeerConnection<type>::read_message() {
     m_download->choke_group()->down_queue()->set_not_queued(this, &m_down.choke);
     m_down.protocol->throttle()->erase(m_peer_chunks.download_throttle());
 
+    if (should_request_allowed_fast()) {
+      m_down.schedule_request();
+      write_insert_poll_safe();
+    }
+
     return true;
 
   case ProtocolBase::UNCHOKE:
@@ -530,7 +535,16 @@ PeerConnection<type>::event_read() {
 template<download::Download::ConnectionType type>
 void
 PeerConnection<type>::request_pieces_if_pending() {
-  if (!m_down.has_pending_request() || !should_request())
+  if (!m_down.has_pending_request())
+    return;
+
+  if (should_request_allowed_fast()) {
+    m_down.clear_pending_request();
+    m_down.set_pending_request(try_request_pieces());
+    return;
+  }
+
+  if (!should_request())
     return;
 
   m_down.clear_pending_request();

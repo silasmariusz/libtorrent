@@ -872,7 +872,7 @@ PeerConnectionBase::read_fast_message(ProtocolBase::Protocol command) {
     if (!m_down.protocol->can_read_allowed_fast_body())
       return false;
 
-    m_down.protocol->buffer()->read_32();
+    read_allowed_fast(m_down.protocol->buffer()->read_32());
     return true;
 
   case ProtocolBase::REJECT_REQUEST:
@@ -887,6 +887,17 @@ PeerConnectionBase::read_fast_message(ProtocolBase::Protocol command) {
   }
 }
 
+void
+PeerConnectionBase::read_allowed_fast(uint32_t index) {
+  m_peer_chunks.insert_allowed_fast(index);
+
+  if (!should_request_allowed_fast())
+    return;
+
+  m_down.schedule_request();
+  write_insert_poll_safe();
+}
+
 // The block is free for the other peers from here on. This peer isn't asked for more until its next
 // piece or keepalive tick, as an immediate request could be for the piece it just rejected.
 void
@@ -899,6 +910,10 @@ PeerConnectionBase::read_rejected_request(const Piece& piece) {
 
   LT_LOG_PIECE_EVENTS("(down) rejected %" PRIu32 " %" PRIu32 " %" PRIu32,
                       piece.index(), piece.offset(), piece.length());
+
+  // Don't ask again for a chunk the peer no longer sends while it chokes us.
+  if (!m_down.is_unchoked())
+    m_peer_chunks.erase_allowed_fast(piece.index());
 
   if (!request_list()->queued_empty())
     return;
@@ -1004,6 +1019,13 @@ PeerConnectionBase::should_request() {
     return m_down.stall <= 1 || m_download->info()->down_rate()->rate() < (10 << 10);
 }
 
+// The connection has no download slot while the peer chokes it, so only use this when there is one to spare.
+bool
+PeerConnectionBase::should_request_allowed_fast() {
+  return !m_down.is_unchoked() && m_down.is_interested() && !m_peer_chunks.allowed_fast()->empty() &&
+    !m_download->choke_group()->down_queue()->is_full();
+}
+
 bool
 PeerConnectionBase::try_request_pieces() {
   if (request_list()->queued_empty())
@@ -1024,7 +1046,13 @@ PeerConnectionBase::try_request_pieces() {
     int maxQueued = pipeSize - request_list()->queued_size();
     int maxPieces = std::max(std::min(maxRequests, maxQueued), 1);
 
-    std::vector<const Piece*> pieces = request_list()->delegate(maxPieces);
+    auto pieces = [this, maxPieces]() {
+      if (m_down.is_unchoked())
+        return request_list()->delegate(maxPieces);
+
+      return request_list()->delegate_allowed_fast(maxPieces);
+    }();
+
     if (pieces.empty()) {
       return false;
     }

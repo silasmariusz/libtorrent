@@ -112,6 +112,7 @@ protected:
 
   // Reads the body of a fast extension message, returns false if it isn't all in the buffer yet.
   bool                read_fast_message(ProtocolBase::Protocol command);
+  void                read_allowed_fast(uint32_t index);
   void                read_rejected_request(const Piece& piece);
 
   // A peer with the fast extension gets an answer to every request, the piece or a reject.
@@ -144,6 +145,7 @@ protected:
   void                up_chunk_release();
 
   bool                should_request();
+  bool                should_request_allowed_fast();
   bool                try_request_pieces();
 
   bool                send_pex_message();
