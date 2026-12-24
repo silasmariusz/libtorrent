@@ -30,6 +30,11 @@ make_relay(char id) {
   return relay;
 }
 
+bool
+any_relay(const HashString&) {
+  return true;
+}
+
 } // namespace
 
 void
@@ -41,7 +46,7 @@ TestHolePunchTargets::test_relay_before_target() {
   CPPUNIT_ASSERT(!targets.introduce(&target.sa, make_relay('a')));
 
   targets.wait_for_relay(&target.sa);
-  CPPUNIT_ASSERT(targets.next_relay(&target.sa) == make_relay('a'));
+  CPPUNIT_ASSERT(targets.next_relay(&target.sa, any_relay) == make_relay('a'));
 }
 
 void
@@ -50,10 +55,10 @@ TestHolePunchTargets::test_target_before_relay() {
   auto target = make_target(1);
 
   targets.wait_for_relay(&target.sa);
-  CPPUNIT_ASSERT(!targets.next_relay(&target.sa));
+  CPPUNIT_ASSERT(!targets.next_relay(&target.sa, any_relay));
 
   CPPUNIT_ASSERT(targets.introduce(&target.sa, make_relay('a')));
-  CPPUNIT_ASSERT(targets.next_relay(&target.sa) == make_relay('a'));
+  CPPUNIT_ASSERT(targets.next_relay(&target.sa, any_relay) == make_relay('a'));
 
   // One relay is asked at a time.
   targets.asked(&target.sa, make_relay('a'));
@@ -69,7 +74,7 @@ TestHolePunchTargets::test_refusal_moves_to_next_relay() {
   targets.introduce(&target.sa, make_relay('b'));
   targets.wait_for_relay(&target.sa);
 
-  CPPUNIT_ASSERT(targets.next_relay(&target.sa) == make_relay('b'));
+  CPPUNIT_ASSERT(targets.next_relay(&target.sa, any_relay) == make_relay('b'));
   targets.asked(&target.sa, make_relay('b'));
 
   // Only the relay that was asked can refuse.
@@ -77,13 +82,32 @@ TestHolePunchTargets::test_refusal_moves_to_next_relay() {
   CPPUNIT_ASSERT(targets.remove_relay(&target.sa, make_relay('b')));
   CPPUNIT_ASSERT(!targets.remove_relay(&target.sa, make_relay('b')));
 
-  CPPUNIT_ASSERT(targets.next_relay(&target.sa) == make_relay('a'));
+  CPPUNIT_ASSERT(targets.next_relay(&target.sa, any_relay) == make_relay('a'));
   targets.asked(&target.sa, make_relay('a'));
   CPPUNIT_ASSERT(targets.remove_relay(&target.sa, make_relay('a')));
 
   // The target waits for another relay again.
-  CPPUNIT_ASSERT(!targets.next_relay(&target.sa));
+  CPPUNIT_ASSERT(!targets.next_relay(&target.sa, any_relay));
   CPPUNIT_ASSERT(targets.introduce(&target.sa, make_relay('d')));
+}
+
+void
+TestHolePunchTargets::test_preferred_relay_comes_first() {
+  HolePunchTargets targets;
+  auto target = make_target(1);
+
+  for (char id : { 'a', 'b', 'c' })
+    targets.introduce(&target.sa, make_relay(id));
+
+  auto prefer = [](char id) {
+      return [id](const HashString& relay) { return relay == make_relay(id); };
+    };
+
+  CPPUNIT_ASSERT(targets.next_relay(&target.sa, prefer('a')) == make_relay('a'));
+  CPPUNIT_ASSERT(targets.next_relay(&target.sa, prefer('b')) == make_relay('b'));
+
+  // None of them is preferred.
+  CPPUNIT_ASSERT(targets.next_relay(&target.sa, prefer('d')) == make_relay('c'));
 }
 
 void
@@ -122,7 +146,7 @@ TestHolePunchTargets::test_relays_are_limited() {
 
   size_t count = 0;
 
-  while (auto relay = targets.next_relay(&target.sa)) {
+  while (auto relay = targets.next_relay(&target.sa, any_relay)) {
     targets.remove_relay(&target.sa, *relay);
     count++;
   }
@@ -147,7 +171,7 @@ TestHolePunchTargets::test_oldest_target_makes_room() {
   targets.introduce(&last.sa, make_relay('a'));
 
   CPPUNIT_ASSERT_EQUAL(HolePunchTargets::max_targets, targets.size());
-  CPPUNIT_ASSERT(targets.next_relay(&first.sa));
-  CPPUNIT_ASSERT(!targets.next_relay(&second.sa));
-  CPPUNIT_ASSERT(targets.next_relay(&last.sa));
+  CPPUNIT_ASSERT(targets.next_relay(&first.sa, any_relay));
+  CPPUNIT_ASSERT(!targets.next_relay(&second.sa, any_relay));
+  CPPUNIT_ASSERT(targets.next_relay(&last.sa, any_relay));
 }

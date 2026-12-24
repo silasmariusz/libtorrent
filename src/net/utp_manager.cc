@@ -1854,6 +1854,11 @@ UtpManager::stream_count() const {
   return m_internal->streams.size();
 }
 
+bool
+UtpManager::is_tcp_port_open() const {
+  return m_internal->accept_policy.is_open_to_ipv4();
+}
+
 void
 UtpManager::tcp_connection_from(const sockaddr* sa) {
   for (const auto& request : m_internal->accept_policy.tcp_connection_from(sa))
@@ -1978,6 +1983,7 @@ const UtpManager::statistics& UtpManager::stats() const { static const statistic
 uint64_t UtpManager::came_over_tcp_count() const { return 0; }
 uint64_t UtpManager::absent_count() const        { return 0; }
 
+bool   UtpManager::is_tcp_port_open() const                 { return false; }
 void   UtpManager::tcp_connection_from(const sockaddr*) {}
 
 bool   UtpManager::open(const open_options&) { return false; }

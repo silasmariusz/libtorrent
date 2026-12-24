@@ -83,6 +83,9 @@ public:
   // Forgets everything but the counters: the next port may be open to others than this one.
   void                     clear();
 
+  // Whether a TCP connection has shown that the port is open to IPv4 peers on the internet.
+  bool                     is_open_to_ipv4() const;
+
   size_t                   held_count() const;
   size_t                   remembered_count() const;
   uint64_t                 came_over_tcp_count() const;
@@ -132,6 +135,7 @@ private:
   uint64_t                 m_absent_count{};
 };
 
+inline bool     UtpAcceptPolicy::is_open_to_ipv4() const     { return m_port_for_ipv4.is_open; }
 inline size_t   UtpAcceptPolicy::held_count() const          { return m_held_count; }
 inline size_t   UtpAcceptPolicy::remembered_count() const    { return m_peers.size(); }
 inline uint64_t UtpAcceptPolicy::came_over_tcp_count() const { return m_came_over_tcp_count; }

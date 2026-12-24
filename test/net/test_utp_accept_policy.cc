@@ -76,15 +76,18 @@ test_utp_accept_policy::test_port_is_open_to_some() {
   CPPUNIT_ASSERT(!is_refused("172.32.0.1"));
   CPPUNIT_ASSERT(!is_refused("100.128.0.1"));
   CPPUNIT_ASSERT(!is_refused("2a00::1"));
+  CPPUNIT_ASSERT(!policy.is_open_to_ipv4());
 
   policy.tcp_connection_from(address("2a00::2", 40000).get());
 
   CPPUNIT_ASSERT(is_refused("2a00::1"));
   CPPUNIT_ASSERT(!is_refused("5.5.5.5"));
+  CPPUNIT_ASSERT(!policy.is_open_to_ipv4());
 
   policy.tcp_connection_from(address("::ffff:6.6.6.6", 40000).get());
 
   CPPUNIT_ASSERT(is_refused("5.5.5.5"));
+  CPPUNIT_ASSERT(policy.is_open_to_ipv4());
 }
 
 void
