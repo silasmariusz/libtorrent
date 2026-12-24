@@ -26,6 +26,12 @@ const char* handshake_strerror(int err);
 
 class Handshake : public SocketStream {
 public:
+  // A TCP connection request is sent at once and again after 1 and 3 seconds, a uTP one after 3. Where the other
+  // transport is next, a peer gets a second to answer the last of them: one that is gone holds its place for 8 seconds.
+  static constexpr auto     connect_timeout             = std::chrono::seconds(60);
+  static constexpr auto     connect_timeout_utp         = std::chrono::seconds(4);
+  static constexpr auto     connect_timeout_before_utp  = std::chrono::seconds(4);
+
   static constexpr uint32_t part1_size     = 20 + 28;
   static constexpr uint32_t part2_size     = 20;
   static constexpr uint32_t handshake_size = part1_size + part2_size;
@@ -112,6 +118,19 @@ public:
 
   auto*               proxy();
   void                set_proxy(net::proxy_ptr proxy);
+
+  // Whether the peer is to be dialled over uTP when this TCP connection fails, or the other way round.
+  bool                has_other_transport() const   { return m_has_other_transport; }
+  void                set_other_transport(bool has) { m_has_other_transport = has; }
+
+  bool                is_last_attempt() const       { return m_is_last_attempt; }
+  void                set_last_attempt(bool is)     { m_is_last_attempt = is; }
+
+  // The peer answered the connection attempt with a refusal, as opposed to not at all.
+  bool                is_refused() const            { return m_is_refused; }
+
+  // False when the peer closed the connection without a word.
+  bool                has_received() const          { return m_has_received; }
 
   void                initialize_incoming(HandshakeManager* handshake_manager, int fd, const sockaddr* sa, EncryptionPolicy policy);
   void                initialize_outgoing(HandshakeManager* handshake_manager, int fd, const sockaddr* sa, EncryptionPolicy policy, DownloadProtocol* d, PeerInfo* peerInfo);
@@ -207,6 +226,10 @@ protected:
   bool                m_writeDone{false};
 
   bool                m_incoming;
+  bool                m_has_other_transport{};
+  bool                m_is_last_attempt{};
+  bool                m_has_received{};
+  bool                m_is_refused{};
 
   c_sa_unique_ptr     m_address;
   char                m_options[8];
