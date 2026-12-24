@@ -199,7 +199,10 @@ LibTorrent_Test_Net_SOURCES = $(LibTorrent_Test_Common) \
 	net/test_utp_manager.cc \
 	net/test_utp_manager.h
 
+# UdpRouter shares its socket with uTP, which pulls in the same convenience-library cycle.
 LibTorrent_Test_Tracker_SOURCES = $(LibTorrent_Test_Common) \
+	../src/data/socket_file.cc \
+	../src/utils/fd_close_queue.cc \
 	tracker/test_udp_router.cc \
 	tracker/test_udp_router.h \
 	tracker/test_tracker_http.cc \

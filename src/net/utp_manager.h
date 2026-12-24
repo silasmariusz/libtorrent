@@ -28,6 +28,7 @@ class UtpManager {
 public:
   using slot_accepted_type = std::function<void(std::unique_ptr<Handshake>&, int fd, const sockaddr* sa)>;
   using slot_absent_type   = std::function<void(const sockaddr* sa)>;
+  using slot_foreign_type  = std::function<void(const sockaddr* sa, const uint8_t* data, size_t length)>;
 
   struct open_options {
     const sockaddr*   inet_address{};
@@ -65,6 +66,12 @@ public:
 
   // Opens the UDP sockets. Called again while open it moves the live streams to the new sockets and the new mode.
   bool                open(const open_options& options);
+
+  // The DHT speaks UDP on the listen port too, unless it has a port of its own, and one port has one socket. So the
+  // packets that are not uTP go to the slot, and the returned descriptor sends through the same socket. It belongs to
+  // the caller, who closes it before the sockets here are opened again. Returns -1 if no socket has that address.
+  int                 share_socket(const sockaddr* bind_address, const std::string& device_name, slot_foreign_type slot);
+  void                stop_sharing(int family);
 
   // Closes the UDP sockets only, the streams wait for the next open().
   void                close_sockets();

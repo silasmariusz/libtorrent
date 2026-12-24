@@ -184,6 +184,7 @@ public:
 
   bool                is_inet6() const      { return m_address->sa_family == AF_INET6; }
   bool                is_dual_stack() const { return m_dual_stack; }
+  bool                is_bound_to(const sockaddr* sa, const std::string& device_name) const;
   int                 receive_buffer_size() const;
   const sockaddr*     address() const       { return m_address.get(); }
 
@@ -295,6 +296,7 @@ struct UtpManager::Internal : std::enable_shared_from_this<UtpManager::Internal>
   UtpSocket*          socket_for(int family) const;
 
   void                process_packet(const uint8_t* data, size_t length, const sockaddr* sa, uint64_t received);
+  void                process_foreign_packet(const uint8_t* data, size_t length, const sockaddr* sa);
   void                hand_over_streams();
   void                close_silent_streams();
   void                before_wait();
@@ -331,6 +333,10 @@ struct UtpManager::Internal : std::enable_shared_from_this<UtpManager::Internal>
 
   std::unique_ptr<UtpSocket> socket_inet;
   std::unique_ptr<UtpSocket> socket_inet6;
+
+  // For the packets of the protocol that shares the sockets: see share_socket().
+  slot_foreign_type          slot_foreign_inet;
+  slot_foreign_type          slot_foreign_inet6;
 
   std::unique_ptr<uint8_t[]> read_buffer;
 
@@ -728,6 +734,11 @@ UtpSocket::close() {
   m_unsent_packets.clear();
 
   LT_LOG("closed : %s", sa_pretty_str(m_address.get()).c_str());
+}
+
+bool
+UtpSocket::is_bound_to(const sockaddr* sa, const std::string& device_name) const {
+  return is_open() && sa_equal(m_address.get(), sa) && m_device_name == device_name;
 }
 
 void
@@ -1521,10 +1532,8 @@ UtpManager::Internal::process_packet(const uint8_t* data, size_t length, const s
     return;
   }
 
-  if (!is_utp_packet(data, length)) {
-    stats.recv_dropped++;
-    return;
-  }
+  if (!is_utp_packet(data, length))
+    return process_foreign_packet(data, length, sa);
 
   stats.recv_packets++;
   last_answer = UtpAcceptPolicy::answer::accept;
@@ -1539,6 +1548,20 @@ UtpManager::Internal::process_packet(const uint8_t* data, size_t length, const s
   // The peer of the oldest one had the most time to answer.
   if (unclaimed_streams.size() > max_unclaimed_streams)
     unclaimed_streams.front()->close();
+}
+
+void
+UtpManager::Internal::process_foreign_packet(const uint8_t* data, size_t length, const sockaddr* sa) {
+  // A copy, as the one who shares the socket may stop doing so while it handles the packet.
+  auto slot = sa->sa_family == AF_INET ? slot_foreign_inet : slot_foreign_inet6;
+
+  // An IPv4 address on an IPv6 socket is not for the one who shares it.
+  if (slot == nullptr || length == 0 || sa_is_v4mapped(sa)) {
+    stats.recv_dropped++;
+    return;
+  }
+
+  slot(sa, data, length);
 }
 
 UtpAcceptPolicy::answer
@@ -1908,6 +1931,30 @@ UtpManager::open(const open_options& options) {
   return true;
 }
 
+int
+UtpManager::share_socket(const sockaddr* bind_address, const std::string& device_name, slot_foreign_type slot) {
+  bool  is_inet = bind_address->sa_family == AF_INET;
+  auto* socket  = is_inet ? m_internal->socket_inet.get() : m_internal->socket_inet6.get();
+
+  if (socket == nullptr || !socket->is_bound_to(bind_address, device_name))
+    return -1;
+
+  int fd = ::fcntl(socket->file_descriptor(), F_DUPFD_CLOEXEC, 0);
+
+  if (fd == -1)
+    throw resource_error("Could not duplicate the utp socket: " + system::errno_enum_str(errno));
+
+  (is_inet ? m_internal->slot_foreign_inet : m_internal->slot_foreign_inet6) = std::move(slot);
+
+  LT_LOG("shared : %s", sa_pretty_str(bind_address).c_str());
+  return fd;
+}
+
+void
+UtpManager::stop_sharing(int family) {
+  (family == AF_INET ? m_internal->slot_foreign_inet : m_internal->slot_foreign_inet6) = nullptr;
+}
+
 void
 UtpManager::close_sockets() {
   if (m_internal->socket_inet)
@@ -1981,6 +2028,8 @@ void   UtpManager::tcp_connection_from(const sockaddr*) {}
 bool   UtpManager::is_tcp_port_open(int) const { return false; }
 
 bool   UtpManager::open(const open_options&) { return false; }
+int    UtpManager::share_socket(const sockaddr*, const std::string&, slot_foreign_type) { return -1; }
+void   UtpManager::stop_sharing(int)        {}
 void   UtpManager::close_sockets()          {}
 void   UtpManager::close()                  {}
 

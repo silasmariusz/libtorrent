@@ -21,6 +21,44 @@
 
 namespace torrent::runtime {
 
+// The DHT and uTP share one UDP socket on the listen port. As long as the DHT holds its descriptor the port is taken,
+// and once the uTP manager closed the socket nobody reads the DHT's packets.
+class NetworkManager::PausedDht {
+public:
+  PausedDht(NetworkManager* manager);
+  ~PausedDht();
+
+  PausedDht(const PausedDht&) = delete;
+  PausedDht& operator=(const PausedDht&) = delete;
+
+private:
+  tracker::DhtController* m_stopped_dht{};
+};
+
+NetworkManager::PausedDht::PausedDht(NetworkManager* manager) {
+  auto* dht_controller = manager->dht_controller();
+
+  if (!manager->utp_manager()->is_open() && network_config()->utp_mode() == UTP_MODE_OFF)
+    return;
+
+  if (!dht_controller->is_active() || dht_controller->port() != manager->listen_port())
+    return;
+
+  dht_controller->stop();
+  m_stopped_dht = dht_controller;
+}
+
+NetworkManager::PausedDht::~PausedDht() {
+  if (m_stopped_dht == nullptr)
+    return;
+
+  try {
+    m_stopped_dht->start();
+  } catch (const base_error& e) {
+    LT_LOG_ERROR("Could not start the DHT server again: %s", e.what());
+  }
+}
+
 NetworkManager::NetworkManager()
   : m_listen_inet(new Listen),
     m_listen_inet6(new Listen),
@@ -124,12 +162,16 @@ NetworkManager::utp_open_unsafe() {
 
 bool
 NetworkManager::listen_open(uint16_t begin, uint16_t end) {
+  PausedDht paused_dht(this);
+
   auto guard = lock_guard();
   return listen_open_unsafe(begin, end);
 }
 
 void
 NetworkManager::listen_close() {
+  PausedDht paused_dht(this);
+
   auto guard = lock_guard();
   listen_close_unsafe();
   m_utp_manager->close();
@@ -137,6 +179,8 @@ NetworkManager::listen_close() {
 
 void
 NetworkManager::listen_restart() {
+  PausedDht paused_dht(this);
+
   auto guard = lock_guard();
   listen_restart_unsafe();
 
@@ -164,6 +208,8 @@ NetworkManager::listen_port_or_throw() const {
 void
 NetworkManager::set_listen_port(uint16_t port) {
   assert(std::this_thread::get_id() == main_thread::thread_id());
+
+  PausedDht paused_dht(this);
 
   {
     auto guard = lock_guard();
