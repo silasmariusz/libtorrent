@@ -41,12 +41,16 @@ public:
   bool                is_block_incoming() const;
   bool                is_block_outgoing() const;
   bool                is_prefer_ipv6() const;
+  torrent::utp_mode   utp_mode() const;
 
   void                set_block_ipv4(bool v);
   void                set_block_ipv6(bool v);
   void                set_block_ipv4in6(bool v);
   void                set_block_outgoing(bool v);
   void                set_prefer_ipv6(bool v);
+
+  // Throws input_error when libtorrent is built without uTP.
+  void                set_utp_mode(torrent::utp_mode mode);
 
   int                 priority() const;
   void                set_priority(int p);
@@ -173,6 +177,7 @@ private:
   bool                m_block_ipv4in6{};
   bool                m_block_outgoing{};
   bool                m_prefer_ipv6{};
+  torrent::utp_mode   m_utp_mode{UTP_MODE_OFF};
 
   // Directly modified by ProxyManager.
   bool                m_block_udp{};

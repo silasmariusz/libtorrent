@@ -97,6 +97,13 @@ constexpr option_pair option_list_tracker_mode[] = {
   { NULL, 0 }
 };
 
+constexpr option_pair option_list_utp_mode[] = {
+  { "off",  UTP_MODE_OFF  },
+  { "safe", UTP_MODE_SAFE },
+  { "full", UTP_MODE_FULL },
+  { NULL, 0 }
+};
+
 constexpr const char* option_list_handshake_connection[] = {
   "none",
   "incoming",
@@ -210,6 +217,7 @@ constexpr std::array option_pair_lists{
   option_list_ip_filter,
   option_list_ip_tos,
   option_list_tracker_mode,
+  option_list_utp_mode,
 };
 static_assert(option_pair_lists.size() == OPTION_START_COMPACT);
 

@@ -6,6 +6,8 @@
 #include "manager.h"
 #include "peer_connection_base.h"
 #include "download/download_protocol.h"
+#include "net/utp_manager.h"
+#include "net/virtual_socket.h"
 #include "net/proxy/proxy.h"
 #include "protocol/extensions.h"
 #include "protocol/encryption_policy.h"
@@ -14,6 +16,7 @@
 #include "torrent/net/fd.h"
 #include "torrent/net/socket_address.h"
 #include "torrent/runtime/network_config.h"
+#include "torrent/runtime/network_manager.h"
 #include "torrent/runtime/socket_manager.h"
 #include "torrent/runtime/proxy_manager.h"
 #include "torrent/peer/peer_info.h"
@@ -94,6 +97,9 @@ HandshakeManager::erase_download(DownloadProtocol* info) {
 
 void
 HandshakeManager::add_incoming(std::unique_ptr<Handshake>& handshake, int fd, const sockaddr* sa) {
+  if (!net::VirtualSocket::is_virtual(fd))
+    runtime::network_manager()->utp_manager()->tcp_connection_from(sa);
+
   if (!filter_sockaddr(sa)) {
     LT_LOG_SA(sa, "rejected incoming connection: fd:%i : filtered", fd);
     fd_close(fd);

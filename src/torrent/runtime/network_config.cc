@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include "net/utp_manager.h"
 #include "torrent/exceptions.h"
 #include "torrent/net/socket_address.h"
 #include "torrent/utils/log.h"
@@ -78,6 +79,26 @@ bool
 NetworkConfig::is_prefer_ipv6() const {
   auto guard = lock_guard();
   return m_prefer_ipv6;
+}
+
+utp_mode
+NetworkConfig::utp_mode() const {
+  auto guard = lock_guard();
+  return m_utp_mode;
+}
+
+void
+NetworkConfig::set_utp_mode(torrent::utp_mode mode) {
+  if (mode != UTP_MODE_OFF && !net::UtpManager::is_supported())
+    throw input_error("This libtorrent is built without uTP, see its configure option --enable-utp.");
+
+  auto guard = lock_guard();
+
+  if (m_utp_mode == mode)
+    return;
+
+  m_utp_mode = mode;
+  notify_changes_unsafe();
 }
 
 void

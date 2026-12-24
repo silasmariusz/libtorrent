@@ -195,7 +195,9 @@ LibTorrent_Test_Net_SOURCES = $(LibTorrent_Test_Common) \
 	net/test_utp_accept_policy.cc \
 	net/test_utp_accept_policy.h \
 	net/test_utp_buffers.cc \
-	net/test_utp_buffers.h
+	net/test_utp_buffers.h \
+	net/test_utp_manager.cc \
+	net/test_utp_manager.h
 
 LibTorrent_Test_Tracker_SOURCES = $(LibTorrent_Test_Common) \
 	tracker/test_udp_router.cc \

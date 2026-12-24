@@ -129,6 +129,8 @@ libtorrent_other_la_SOURCES = \
 	net/utp_buffers.cc \
 	net/utp_buffers.h \
 	net/utp_library.cc \
+	net/utp_manager.cc \
+	net/utp_manager.h \
 	net/virtual_socket.cc \
 	net/virtual_socket.h \
 	\

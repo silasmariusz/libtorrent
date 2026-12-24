@@ -20,6 +20,14 @@ enum encryption_mode : uint8_t {
   ENCRYPTION_MODE_REQUIRE,
 };
 
+// Safe holds all uTP connections together to one short queue on the way out of the local network, full lets each of
+// them build the queue that LEDBAT allows.
+enum utp_mode : uint8_t {
+  UTP_MODE_OFF,
+  UTP_MODE_SAFE,
+  UTP_MODE_FULL,
+};
+
 enum priority_enum {
   PRIORITY_OFF = 0,
   PRIORITY_NORMAL,
