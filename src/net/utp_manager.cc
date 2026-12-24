@@ -1829,6 +1829,8 @@ UtpManager::close_sockets() {
 
   m_internal->socket_inet.reset();
   m_internal->socket_inet6.reset();
+
+  m_internal->accept_policy.clear();
 }
 
 void

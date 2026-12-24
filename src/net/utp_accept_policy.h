@@ -4,6 +4,11 @@
 // processor time over uTP, so the first request of a peer is refused and it has a moment to come back over TCP. One that
 // does not come is a peer that TCP cannot reach, and it is served over uTP from then on.
 //
+// That is right only while our TCP port can be reached. Behind a router that lets nothing but UDP in, a refused peer has
+// no other way to us, and most clients do not try uTP with us again. So every request is accepted until a TCP connection
+// has shown that the port is open. The port may be open to the local network and closed to the internet, or open over IPv6
+// and closed over IPv4, so that is known for each of them alone.
+//
 // A client without TCP asks again as soon as it is refused. A request that arrives during that moment is held: it is
 // refused once the TCP connection is there, and accepted when the moment is over. Waiting for the client to repeat it
 // would not do, because qBittorrent and Deluge send a request only once and give up after three seconds.
@@ -38,8 +43,8 @@ public:
   static constexpr size_t       max_remembered       = 4096;
   static constexpr size_t       max_held             = 1024;
 
-  // When this many refused peers in a row stay away and no TCP connection arrives at all, the TCP port is closed from
-  // the outside and there is nothing to wait for.
+  // When this many refused peers in a row stay away and no TCP connection arrives at all, the TCP port is not open any
+  // more.
   static constexpr unsigned int tcp_is_closed_count  = 8;
 
   enum class answer {
@@ -62,7 +67,8 @@ public:
 
   answer                   answer_request(const sockaddr* address, time_type now);
 
-  // Keeps a request until a TCP connection comes from the address or the wait is over. 'received' is handed back as it is.
+  // Keeps a whole uTP request until a TCP connection comes from the address or the wait is over. 'received' is handed
+  // back as it is.
   void                     hold(const sockaddr* address, const uint8_t* packet, size_t length, uint64_t received);
 
   // Returns the requests that are to be refused now.
@@ -74,21 +80,19 @@ public:
   // When take_absent() has something to do.
   std::optional<time_type> next_absent_time() const;
 
+  // Forgets everything but the counters: the next port may be open to others than this one.
+  void                     clear();
+
   size_t                   held_count() const;
   size_t                   remembered_count() const;
   uint64_t                 came_over_tcp_count() const;
   uint64_t                 absent_count() const;
 
 private:
-  enum class state {
-    waiting,
-    absent,
-    uses_tcp,
-  };
-
   struct RefusedPeer {
     c_sa_shared_ptr          address;
-    state                    is{state::waiting};
+    time_type                refused{};
+    bool                     is_absent{};
     std::vector<HeldRequest> held;
   };
 
@@ -97,17 +101,32 @@ private:
     socket_address_key       key;
   };
 
+  struct TcpPort {
+    bool                     is_open{};
+    unsigned int             absent_in_a_row{};
+  };
+
+  // What the TCP port is for the peers of one part of the network.
+  TcpPort&                 port_for(const sockaddr* unmapped);
+
+  void                     remember(const sockaddr* address, const socket_address_key& key, time_type now);
   void                     forget_old(time_type now);
+  void                     forget_oldest();
+
   std::vector<HeldRequest> take_held(RefusedPeer& peer);
 
   std::map<socket_address_key, RefusedPeer> m_peers;
 
-  // In the order of time. Every peer is in m_refusals until it is forgotten, and in m_waiting until its wait is over.
+  // In the order of time. The wait of the last m_waiting_count is not over. A peer that came over TCP leaves its refusal
+  // behind: one that names no peer, or a peer with another time, is passed over.
   std::deque<Refusal>      m_refusals;
-  std::deque<Refusal>      m_waiting;
+  size_t                   m_waiting_count{};
+
+  TcpPort                  m_port_for_local;
+  TcpPort                  m_port_for_ipv4;
+  TcpPort                  m_port_for_ipv6;
 
   size_t                   m_held_count{};
-  unsigned int             m_absent_in_a_row{};
 
   uint64_t                 m_came_over_tcp_count{};
   uint64_t                 m_absent_count{};
