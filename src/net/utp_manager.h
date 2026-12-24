@@ -84,6 +84,9 @@ public:
   // A TCP connection came in: see UtpAcceptPolicy.
   void                tcp_connection_from(const sockaddr* sa);
 
+  // The peer is about to dial us because a third one told it to: see UtpAcceptPolicy.
+  void                expect_peer(const sockaddr* sa);
+
   slot_accepted_type& slot_accepted();
 
   // A refused peer did not come over TCP. The address is the one its uTP attempt came from, so it is the way back

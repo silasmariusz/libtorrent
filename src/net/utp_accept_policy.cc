@@ -25,6 +25,10 @@ UtpAcceptPolicy::answer_request(const sockaddr* address, time_type now) {
   forget_old(now);
 
   auto key = peer_key(address);
+
+  if (auto expected = m_expected.find(key); expected != m_expected.end() && now < expected->second)
+    return answer::accept;
+
   auto itr = m_peers.find(key);
 
   if (itr != m_peers.end()) {
@@ -47,6 +51,14 @@ UtpAcceptPolicy::answer_request(const sockaddr* address, time_type now) {
   }
 
   return answer::refuse;
+}
+
+void
+UtpAcceptPolicy::expect(const sockaddr* address, time_type now) {
+  std::erase_if(m_expected, [now](const auto& expected) { return now >= expected.second; });
+
+  if (m_expected.size() < max_expected)
+    m_expected[peer_key(address)] = now + expect_time;
 }
 
 void

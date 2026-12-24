@@ -1807,6 +1807,11 @@ UtpManager::tcp_connection_from(const sockaddr* sa) {
     m_internal->refuse(request.address.get(), request.packet.data());
 }
 
+void
+UtpManager::expect_peer(const sockaddr* sa) {
+  m_internal->accept_policy.expect(sa, this_thread::cached_time());
+}
+
 bool
 UtpManager::open(const open_options& options) {
   close_sockets();
@@ -1925,6 +1930,7 @@ uint64_t UtpManager::came_over_tcp_count() const { return 0; }
 uint64_t UtpManager::absent_count() const        { return 0; }
 
 void   UtpManager::tcp_connection_from(const sockaddr*) {}
+void   UtpManager::expect_peer(const sockaddr*)         {}
 
 bool   UtpManager::open(const open_options&) { return false; }
 int    UtpManager::share_socket(const sockaddr*, const std::string&, slot_foreign_type) { return -1; }
