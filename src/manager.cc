@@ -10,6 +10,7 @@
 #include "download/download_core.h"
 #include "download/download_protocol.h"
 #include "net/listen.h"
+#include "net/utp_manager.h"
 #include "protocol/handshake_manager.h"
 #include "torrent/throttle.h"
 #include "torrent/data/file_manager.h"
@@ -63,6 +64,7 @@ Manager::Manager()
 
   runtime::network_manager()->listen_inet_unsafe()->slot_accepted()  = [this](auto& handshake, auto fd, auto sa) { return m_handshake_manager->add_incoming(handshake, fd, sa); };
   runtime::network_manager()->listen_inet6_unsafe()->slot_accepted() = [this](auto& handshake, auto fd, auto sa) { return m_handshake_manager->add_incoming(handshake, fd, sa); };
+  runtime::network_manager()->utp_manager()->slot_accepted()         = [this](auto& handshake, auto fd, auto sa) { return m_handshake_manager->add_incoming(handshake, fd, sa); };
 
   m_resource_manager->push_group("default");
   m_resource_manager->group_back()->up_queue()->set_heuristics(HEURISTICS_UPLOAD_LEECH);
