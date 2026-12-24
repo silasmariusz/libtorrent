@@ -10,6 +10,10 @@
 // The relay is known from its ut_pex message, which lists the peers it is connected to and says which of them take part.
 // An initiator asks only after dialling the target over TCP and uTP has failed.
 //
+// Many clients that act as a relay know a peer only by the address its connection comes from, and introduce it by that
+// one. Over TCP that is a port nobody can dial, over uTP it is the listen port. So a client that no TCP connection
+// reaches dials its first few peers over uTP.
+//
 // Every download takes all three parts. Private downloads have no peer exchange, so they take none.
 
 #ifndef LIBTORRENT_DOWNLOAD_HOLE_PUNCH_H
@@ -51,7 +55,11 @@ public:
 
   void                connected(const PeerInfo* peer_info);
 
+  // Whether to dial the next peer over uTP first, given the number of peers that are being dialled over uTP now.
+  bool                wants_utp_relay(size_t dialled) const;
+
 private:
+  static constexpr size_t               max_utp_relays   = 3;
   static constexpr size_t               max_punched      = 64;
   static constexpr std::chrono::seconds remember_punched = std::chrono::minutes(2);
 
