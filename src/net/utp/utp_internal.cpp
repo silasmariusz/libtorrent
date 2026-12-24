@@ -47,6 +47,7 @@
 #endif
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #include "utp_types.h"
@@ -80,6 +81,9 @@
 #define MAX_CWND_INCREASE_BYTES_PER_RTT 3000
 // The LEDBAT delay target of a socket that has none set, in microseconds.
 #define DEFAULT_TARGET_DELAY 100000
+// After a loss a large window grows back along TCP's curve (CUBIC, RFC 9438, C in packets per
+// second cubed) where that is faster: 3000 bytes per round trip take minutes to refill a long path.
+static constexpr double REGROWTH_SCALE = 0.4;
 #define CUR_DELAY_SIZE 3
 // experiments suggest that a clock skew of 10 ms per 325 seconds
 // is not impossible. Reset delay_base every 13 minutes. The clock
@@ -739,6 +743,12 @@ struct UTPSocket {
 	// copies sent up to then share it, and so do all losses for MAX_WINDOW_DECAY.
 	uint64 loss_halving_send_nr;
 	double loss_keep_ratio;
+	// The way back to the window before the last loss, see regrown_window(). 0 bytes: none.
+	// regrowth_seconds: the round trips acked since, each scaled by how far the delay is below
+	// the target.
+	size_t regrowth_peak;
+	size_t regrowth_start;
+	double regrowth_seconds;
 	// The send_nr of the copy a tail loss probe replaced, while no later resend or ACK of the
 	// oldest packet has settled it; 0 otherwise.
 	uint64 probe_lost_send_nr;
@@ -1069,6 +1079,7 @@ struct UTPSocket {
 				loss_cut_send_nr = cut_send_nr;
 			loss_halving_send_nr = cut_send_nr;
 			loss_keep_ratio = 0.5;
+			regrowth_peak = before;
 			last_rwin_decay = current_ms;
 		} else if (loss_keep_ratio >= 1) {
 			return;
@@ -1094,6 +1105,18 @@ struct UTPSocket {
 		slow_start = false;
 		slow_start_paused = false;
 		ssthresh = max_window;
+		regrowth_start = max_window;
+		regrowth_seconds = 0;
+	}
+
+	// CUBIC's window (RFC 9438, 4.2): from regrowth_start fast, then slowly near regrowth_peak,
+	// where the loss was, and past it faster again.
+	[[nodiscard]] size_t regrown_window() const noexcept
+	{
+		const double scale = REGROWTH_SCALE * get_packet_size();
+		const double seconds_to_peak = std::cbrt((regrowth_peak - regrowth_start) / scale);
+		const double from_peak = regrowth_seconds - seconds_to_peak;
+		return size_t(std::max(regrowth_peak + scale * from_peak * from_peak * from_peak, 0.));
 	}
 
 	size_t get_header_size() const
@@ -2276,6 +2299,7 @@ void UTPSocket::check_timeouts()
 						_stats.loss_cut_bytes += max_window - packet_size;
 					}
 					max_window = packet_size;
+					regrowth_peak = 0;
 					slow_start = true;
 					slow_start_paused = false;
 					slow_start_careful = false;
@@ -3341,6 +3365,16 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 		// limited (which prevents us from ever hitting the window size)
 		// if this is the case, we cannot let the max_window grow indefinitely
 		scaled_gain = 0;
+	}
+
+	if (scaled_gain < 0) {
+		regrowth_peak = 0; // the delay shows where the path is full
+	} else if (scaled_gain > 0 && !slow_start && regrowth_peak > regrowth_start) {
+		regrowth_seconds += window_factor * (off_target / target) * rtt_us / 1000000.;
+		const size_t regrown = regrown_window();
+		if (regrown > max_window)
+			scaled_gain = std::max(scaled_gain,
+				std::min(double(regrown - max_window), window_factor * max_window / 2));
 	}
 
 	size_t ledbat_cwnd;
@@ -4545,6 +4579,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->loss_cut_send_nr		= 0;
 	conn->loss_halving_send_nr	= 0;
 	conn->loss_keep_ratio		= 1;
+	conn->regrowth_peak			= 0;
+	conn->regrowth_start		= 0;
+	conn->regrowth_seconds		= 0;
 	conn->probe_lost_send_nr	= 0;
 	conn->probe_lost_window		= 0;
 	conn->undo_max_window		= 0;
