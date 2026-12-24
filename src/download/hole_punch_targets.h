@@ -8,6 +8,7 @@
 #define LIBTORRENT_DOWNLOAD_HOLE_PUNCH_TARGETS_H
 
 #include <cinttypes>
+#include <functional>
 #include <map>
 #include <optional>
 #include <vector>
@@ -29,8 +30,8 @@ public:
   // The target could not be reached directly.
   void                      wait_for_relay(const sockaddr* target);
 
-  // The one that introduced the target last comes first.
-  std::optional<HashString> next_relay(const sockaddr* target) const;
+  // The one that introduced the target last comes first, but after the preferred ones.
+  std::optional<HashString> next_relay(const sockaddr* target, const std::function<bool(const HashString&)>& is_preferred) const;
 
   void                      asked(const sockaddr* target, const HashString& relay);
 

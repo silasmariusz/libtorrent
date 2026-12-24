@@ -93,6 +93,9 @@ public:
   // A TCP connection came in: see UtpAcceptPolicy.
   void                tcp_connection_from(const sockaddr* sa);
 
+  // Whether one has come in since the listen port was opened.
+  bool                is_reached_over_tcp() const;
+
   // The peer is about to dial us because a third one told it to: see UtpAcceptPolicy.
   void                expect_peer(const sockaddr* sa);
 
@@ -118,12 +121,15 @@ private:
   slot_absent_type          m_slot_absent;
 
   hole_punch_statistics     m_hole_punch_stats;
+  bool                      m_is_reached_over_tcp{};
 };
 
 inline UtpManager::slot_accepted_type& UtpManager::slot_accepted() { return m_slot_accepted; }
 inline UtpManager::slot_absent_type&   UtpManager::slot_absent()   { return m_slot_absent; }
 
 inline UtpManager::hole_punch_statistics& UtpManager::hole_punch_stats() { return m_hole_punch_stats; }
+
+inline bool UtpManager::is_reached_over_tcp() const { return m_is_reached_over_tcp; }
 
 } // namespace torrent::net
 

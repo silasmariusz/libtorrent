@@ -1803,6 +1803,8 @@ UtpManager::stream_count() const {
 
 void
 UtpManager::tcp_connection_from(const sockaddr* sa) {
+  m_is_reached_over_tcp = true;
+
   for (const auto& request : m_internal->accept_policy.tcp_connection_from(sa))
     m_internal->refuse(request.address.get(), request.packet.data());
 }
@@ -1815,6 +1817,8 @@ UtpManager::expect_peer(const sockaddr* sa) {
 bool
 UtpManager::open(const open_options& options) {
   close_sockets();
+
+  m_is_reached_over_tcp = false;
 
   m_internal->create_context();
 

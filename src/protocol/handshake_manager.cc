@@ -207,7 +207,7 @@ HandshakeManager::create_outgoing(const sockaddr* sa, DownloadProtocol* download
   // A proxy carries TCP only.
   bool can_use_utp = !handshake->proxy() && runtime::network_manager()->utp_manager()->is_open_family(sa->sa_family);
   bool is_utp      = allowed == transport::utp_only || allowed == transport::utp_again || allowed == transport::hole_punch ||
-                     (allowed == transport::any && can_use_utp && peer_info->is_utp_first());
+                     (allowed == transport::any && can_use_utp && (peer_info->is_utp_first() || wants_utp_relay(download)));
 
   handshake->set_other_transport((allowed == transport::any || allowed == transport::tcp_then_utp) && can_use_utp);
   handshake->set_last_attempt(allowed == transport::utp_again);
@@ -261,6 +261,15 @@ HandshakeManager::create_outgoing(const sockaddr* sa, DownloadProtocol* download
 
   base_type::push_back(std::move(handshake));
   base_type::back()->count_download();
+}
+
+bool
+HandshakeManager::wants_utp_relay(DownloadProtocol* download) const {
+  auto dialled = std::count_if(base_type::begin(), base_type::end(), [download](auto& h) {
+      return h->download() == download && !h->is_incoming() && net::VirtualSocket::is_virtual(h->file_descriptor());
+    });
+
+  return download->hole_punch()->wants_utp_relay(dialled);
 }
 
 void
