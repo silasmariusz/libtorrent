@@ -30,8 +30,8 @@ SocketStream::read_stream_throws(void* buf, uint32_t length) {
 }
 
 uint32_t
-SocketStream::write_stream_throws(const void* buf, uint32_t length) {
-  int r = write_stream(buf, length);
+SocketStream::write_stream_throws(const void* buf, uint32_t length, const std::shared_ptr<const void>& owner) {
+  int r = write_stream(buf, length, owner);
 
   if (r == 0)
     throw close_connection();

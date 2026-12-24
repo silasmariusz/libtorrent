@@ -13,6 +13,7 @@
 #include <sys/sysctl.h>
 
 #include "utils/log.h"
+#include "net/virtual_socket.h"
 #include "torrent/exceptions.h"
 #include "torrent/ext/chrono.h"
 #include "torrent/net/fd.h"
@@ -123,6 +124,14 @@ PollInternal::flush() {
 void
 PollInternal::modify(system::Event* event, unsigned short op, short mask) {
   LT_LOG_EVENT("modify event : op:%hx mask:%hx changed:%u", op, mask, m_changed_events);
+
+  if (net::VirtualSocket::is_virtual(event->file_descriptor())) {
+    auto event_mask = event->m_poll_event->mask;
+
+    net::VirtualSocket::get(event->file_descriptor())->set_interest(event, ((event_mask & flag_read) ? net::VirtualSocket::flag_read : 0) |
+                                                                           ((event_mask & flag_write) ? net::VirtualSocket::flag_write : 0));
+    return;
+  }
 
   // Flush the changed filters to the kernel if the buffer is full.
   if (m_changed_events == m_max_events)
@@ -247,6 +256,11 @@ Poll::poll(std::chrono::microseconds timeout) {
     callback_interrupting = true;
   }
 
+  net::VirtualSocket::before_wait();
+
+  if (net::VirtualSocket::has_ready())
+    timeout = 0us;
+
   timespec timeout_spec = {
     static_cast<time_t>(timeout.count() / 1000000),
     static_cast<long>(timeout.count() % 1000000) * 1000
@@ -347,6 +361,9 @@ Poll::process() {
     }
 
   }
+
+  if (net::VirtualSocket::has_ready())
+    count += net::VirtualSocket::process_ready();
 
   m_closed_events.clear();
   m_processing = false;
