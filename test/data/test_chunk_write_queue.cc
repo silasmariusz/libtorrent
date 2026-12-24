@@ -135,6 +135,22 @@ test_chunk_write_queue::push_all_blocks() {
     push_block(i * block_length, 'a' + i % 26);
 }
 
+// Blocks of a whole chunk are added much faster than the threads write them.
+void
+test_chunk_write_queue::fill_queue() {
+  while (!m_write_queue->is_full()) {
+    auto data = std::make_unique_for_overwrite<char[]>(chunk_length);
+
+    CPPUNIT_ASSERT(m_write_queue->push(m_chunk_list.get(), m_handle, 0, data, chunk_length));
+  }
+}
+
+// The queue gives its handle back once the main thread has seen that all the blocks are written.
+bool
+test_chunk_write_queue::is_chunk_released() const {
+  return m_handle.object()->writable() == 1;
+}
+
 bool
 test_chunk_write_queue::process_until(const std::function<bool()>& is_done) {
   return wait_for_true([&] {
@@ -154,13 +170,11 @@ test_chunk_write_queue::test_blocks_are_written() {
 
   push_all_blocks();
 
-  CPPUNIT_ASSERT(m_write_queue->bytes() == block_count * block_length);
-  CPPUNIT_ASSERT(m_handle.object()->writable() == 2);
+  CPPUNIT_ASSERT(!is_chunk_released());
+  CPPUNIT_ASSERT(process_until([this] { return is_chunk_released(); }));
 
-  CPPUNIT_ASSERT(process_until([this] { return m_write_queue->bytes() == 0; }));
-
+  CPPUNIT_ASSERT(m_write_queue->bytes() == 0);
   CPPUNIT_ASSERT(file_contents() == expected);
-  CPPUNIT_ASSERT(m_handle.object()->writable() == 1);
   CPPUNIT_ASSERT(m_errors.empty());
 }
 
@@ -193,16 +207,13 @@ test_chunk_write_queue::test_full_queue_resumes_readers() {
   int resumed = 0;
   int removed = 0;
 
-  while (!m_write_queue->is_full())
-    push_block(0, 'a');
-
-  CPPUNIT_ASSERT(m_write_queue->bytes() == torrent::ChunkWriteQueue::max_bytes);
+  fill_queue();
 
   m_write_queue->add_reader(&resumed, [&] { resumed++; });
   m_write_queue->add_reader(&removed, [&] { removed++; });
   m_write_queue->remove_reader(&removed);
 
-  CPPUNIT_ASSERT(process_until([&] { return m_write_queue->bytes() == 0; }));
+  CPPUNIT_ASSERT(process_until([this] { return is_chunk_released(); }));
 
   CPPUNIT_ASSERT(resumed == 1);
   CPPUNIT_ASSERT(removed == 0);
@@ -212,24 +223,23 @@ void
 test_chunk_write_queue::test_remove_drops_blocks() {
   int resumed = 0;
 
-  while (!m_write_queue->is_full())
-    push_block(0, 'a');
+  fill_queue();
 
   m_write_queue->add_reader(&resumed, [&] { resumed++; });
   m_write_queue->remove(m_chunk_list.get());
 
   CPPUNIT_ASSERT(m_write_queue->bytes() == 0);
-  CPPUNIT_ASSERT(m_handle.object()->writable() == 1);
+  CPPUNIT_ASSERT(is_chunk_released());
   CPPUNIT_ASSERT(resumed == 1);
 
   // The callback for the blocks that were already written finds nothing left to do.
   m_main_thread->test_process_events_without_cached_time();
 
-  CPPUNIT_ASSERT(m_handle.object()->writable() == 1);
+  CPPUNIT_ASSERT(is_chunk_released());
   CPPUNIT_ASSERT(m_errors.empty());
 
   push_block(0, 'b');
-  CPPUNIT_ASSERT(process_until([this] { return m_write_queue->bytes() == 0; }));
+  CPPUNIT_ASSERT(process_until([this] { return is_chunk_released(); }));
   CPPUNIT_ASSERT(file_contents()[0] == 'b');
 }
 
@@ -251,12 +261,11 @@ test_chunk_write_queue::test_write_error_is_reported() {
   CPPUNIT_ASSERT(m_errors.empty());
   CPPUNIT_ASSERT(m_write_queue->has_error(m_chunk_list.get()));
 
-  CPPUNIT_ASSERT(process_until([this] { return m_write_queue->bytes() == 0; }));
+  CPPUNIT_ASSERT(process_until([this] { return is_chunk_released(); }));
 
   CPPUNIT_ASSERT(!m_write_queue->has_error(m_chunk_list.get()));
   CPPUNIT_ASSERT(!m_errors.empty());
   CPPUNIT_ASSERT(m_errors.front() == "Could not write a block: " + std::string(std::strerror(EBADF)));
-  CPPUNIT_ASSERT(m_handle.object()->writable() == 1);
 }
 
 void
@@ -272,7 +281,7 @@ test_chunk_write_queue::test_other_file_system_is_refused() {
   CPPUNIT_ASSERT(!m_write_queue->push(m_chunk_list.get(), m_handle, file_length - padding, data, block_length));
   CPPUNIT_ASSERT(data != nullptr);
   CPPUNIT_ASSERT(m_write_queue->bytes() == 0);
-  CPPUNIT_ASSERT(m_handle.object()->writable() == 1);
+  CPPUNIT_ASSERT(is_chunk_released());
 }
 
 #endif // __linux__

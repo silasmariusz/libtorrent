@@ -1,6 +1,7 @@
 #ifndef LIBTORRENT_DATA_CHUNK_WRITE_QUEUE_H
 #define LIBTORRENT_DATA_CHUNK_WRITE_QUEUE_H
 
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -49,6 +50,7 @@ public:
   ChunkWriteQueue(const ChunkWriteQueue&) = delete;
   ChunkWriteQueue& operator=(const ChunkWriteQueue&) = delete;
 
+  // Blocks that are written count no longer, even before the main thread has looked at them.
   size_t              bytes() const   { return m_bytes; }
   bool                is_full() const { return m_bytes >= max_bytes; }
 
@@ -111,8 +113,9 @@ private:
   void                      report_errors();
   void                      resume_readers();
 
+  std::atomic<size_t>                              m_bytes{};
+
   // Only used by the main thread.
-  size_t                                           m_bytes{};
   std::map<File*, std::weak_ptr<OpenFile>>         m_files;
   std::map<ChunkList*, int>                        m_errors;
   std::vector<std::pair<void*, slot_void>>         m_readers;

@@ -139,8 +139,10 @@ ChunkWriteQueue::remove(ChunkList* chunk_list) {
 
     remove_requests(m_waiting_requests);
 
-    for (auto& request : removed)
+    for (auto& request : removed) {
       request->writes->blocks_left--;
+      m_bytes -= request->length;
+    }
 
     m_chunk_written.wait(lock, [&] {
         return std::none_of(m_chunks.begin(), m_chunks.end(), [&](const auto& chunk) {
@@ -163,9 +165,6 @@ ChunkWriteQueue::remove(ChunkList* chunk_list) {
 
   // The disk thread might be waiting for a block that was dropped.
   m_chunk_written.notify_all();
-
-  for (auto& request : removed)
-    m_bytes -= request->length;
 
   for (auto& handle : handles)
     chunk_list->release(&handle, ChunkList::release_default);
@@ -301,10 +300,13 @@ ChunkWriteQueue::write_requests() {
 
     lock.unlock();
 
+    // The main thread drops the files, so that it need not open them again for every block it adds meanwhile.
     request->error = write_segments(request->segments);
-    request->segments.clear();
+    request->data.reset();
 
     lock.lock();
+
+    m_bytes -= request->length;
 
     // Added before the disk thread is let go, so that has_error() is true once the hash is known.
     auto* writes = request->writes;
@@ -349,12 +351,9 @@ ChunkWriteQueue::process_written() {
     m_is_callback_pending = false;
   }
 
-  for (auto& request : written) {
-    m_bytes -= request->length;
-
+  for (auto& request : written)
     if (request->error != 0)
       m_errors.emplace(request->chunk_list, request->error);
-  }
 
   for (auto& request : written)
     release_if_written(request->node);

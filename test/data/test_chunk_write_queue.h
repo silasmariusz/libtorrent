@@ -41,6 +41,8 @@ private:
 
   void                push_block(uint32_t offset, char fill);
   void                push_all_blocks();
+  void                fill_queue();
+  bool                is_chunk_released() const;
   bool                process_until(const std::function<bool()>& is_done);
 
   std::vector<std::unique_ptr<torrent::File>> m_files;
