@@ -37,6 +37,7 @@
 #include "utp_callbacks.h"
 #include "utp_templates.h"
 #include "utp_packedsockaddr.h"
+#include "utp_shared_window.h"
 
 // Check the arguments of a printf-like function. `format` and `first` are the positions of the
 // format string and of its first argument; `this` is argument 1 of a member function.
@@ -197,7 +198,12 @@ struct struct_utp_context {
 	UTPSocket *last_utp_socket;
 	std::vector<UTPSocket*> ack_sockets;
 	std::vector<RST_Info> rst_info;
-	UTPSocketHT utp_sockets;
+	SharedWindow shared_window;
+	// The connections that wait for room in it, the longest wait first
+	UTPSocket *first_waiting;
+	UTPSocket *last_waiting;
+	size_t waiting_count;
+	UTPSocketHT utp_sockets; // its sockets use the members above until they are deleted
 	size_t target_delay;
 	size_t opt_sndbuf;
 	size_t opt_rcvbuf;

@@ -150,6 +150,12 @@ enum {
 	UTP_TARGET_DELAY,
 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
 	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()
+	// Context: hold the queue that all connections together make to this many microseconds, with
+	// one congestion window for all of them; 0, the default, leaves each connection to its own
+	// window. Connections that wait for room in it send from utp_issue_deferred_acks() and
+	// utp_check_timeouts(). Socket: 0 leaves the connection out, for a peer that is not behind
+	// the same bottleneck; 1 is the default.
+	UTP_SHARED_WINDOW,
 
 	UTP_ARRAY_SIZE	// must be last
 };

@@ -140,6 +140,7 @@ libtorrent_other_la_SOURCES = \
 	net/utp/utp_hash.h \
 	net/utp/utp_internal.h \
 	net/utp/utp_packedsockaddr.h \
+	net/utp/utp_shared_window.h \
 	net/utp/utp_templates.h \
 	net/utp/utp_types.h \
 	net/utp/utp_utils.h \
