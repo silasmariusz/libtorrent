@@ -212,8 +212,12 @@ int
 CurlStack::set_timeout(void*, long timeout_ms, CurlStack* stack) {
   assert(std::this_thread::get_id() == stack->m_thread->thread_id());
 
+  // Zero is what libcurl asks for when a request starts, resolves or resumes: waiting for the next
+  // whole second would add that wait to every request.
   if (timeout_ms == -1)
     torrent::this_thread::scheduler()->erase(&stack->m_task_timeout);
+  else if (timeout_ms == 0)
+    torrent::this_thread::scheduler()->update_wait_for(&stack->m_task_timeout, 0s);
   else
     torrent::this_thread::scheduler()->update_wait_for_ceil_seconds(&stack->m_task_timeout, std::chrono::milliseconds(timeout_ms));
 
