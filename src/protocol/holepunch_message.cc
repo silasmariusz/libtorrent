@@ -2,6 +2,7 @@
 
 #include "protocol/holepunch_message.h"
 
+#include <algorithm>
 #include <arpa/inet.h>
 #include <cstring>
 
@@ -104,6 +105,18 @@ holepunch_strerror(uint32_t error_code) {
   case HolepunchMessage::no_self:       return "the peer is the one that asked";
   default:                              return "unknown error";
   }
+}
+
+bool
+HolepunchLimit::take(time_type now) {
+  // The clock may have been set back.
+  m_due = std::clamp<time_type>(m_due, now - (m_max_burst - 1) * interval, now + interval);
+
+  if (m_due > now)
+    return false;
+
+  m_due += interval;
+  return true;
 }
 
 } // namespace torrent::protocol

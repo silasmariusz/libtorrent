@@ -19,6 +19,7 @@ public:
   //
   // Need to be thread-safe.
 
+  bool                has_proxy() const;
   std::string         proxy_url();
   void                set_proxy_url(const std::string& url);
 
@@ -47,6 +48,7 @@ private:
 
 ProxyManager* proxy_manager() LIBTORRENT_EXPORT;
 
+inline bool        ProxyManager::has_proxy() const      { return m_has_proxy; }
 inline std::string ProxyManager::proxy_url()            { return m_proxy_url; }
 inline std::string ProxyManager::http_proxy_url()       { return m_http_proxy_url; }
 inline auto        ProxyManager::lock_guard()           { return std::scoped_lock(m_mutex); }

@@ -25,6 +25,8 @@ namespace torrent {
 class choke_queue;
 class DownloadProtocol;
 
+namespace protocol { struct HolepunchMessage; }
+
 class PeerConnectionBase : public Peer, public SocketStream {
 public:
   using ProtocolRead  = ProtocolBase;
@@ -73,6 +75,9 @@ public:
 
   void                do_peer_exchange()              { m_up.schedule_pex_exchange(); }
   void                set_peer_exchange(bool state);
+
+  // False when the peer does not take ut_holepunch messages, or too few of them.
+  bool                send_holepunch(const protocol::HolepunchMessage& message);
 
   // These must be implemented by the child class.
   virtual void        initialize_custom() = 0;

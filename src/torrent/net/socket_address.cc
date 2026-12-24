@@ -122,6 +122,61 @@ sin_is_broadcast(const sockaddr_in* sa) {
 }
 
 bool
+sa_is_multicast(const sockaddr* sa) {
+  switch (sa->sa_family) {
+  case AF_INET:
+    return sin_is_multicast(reinterpret_cast<const sockaddr_in*>(sa));
+  case AF_INET6:
+    if (sa_is_v4mapped(sa))
+      return sin_is_multicast(reinterpret_cast<const sockaddr_in*>(sa_from_v4mapped(sa).get()));
+
+    return sin6_is_multicast(reinterpret_cast<const sockaddr_in6*>(sa));
+  default:
+    return false;
+  }
+}
+
+bool
+sin_is_multicast(const sockaddr_in* sa) {
+  return IN_MULTICAST(ntohl(sa->sin_addr.s_addr));
+}
+
+bool
+sin6_is_multicast(const sockaddr_in6* sa) {
+  return IN6_IS_ADDR_MULTICAST(&sa->sin6_addr);
+}
+
+bool
+sa_is_private(const sockaddr* sa) {
+  switch (sa->sa_family) {
+  case AF_INET:
+    return sin_is_private(reinterpret_cast<const sockaddr_in*>(sa));
+  case AF_INET6:
+    if (sa_is_v4mapped(sa))
+      return sin_is_private(reinterpret_cast<const sockaddr_in*>(sa_from_v4mapped(sa).get()));
+
+    return sin6_is_private(reinterpret_cast<const sockaddr_in6*>(sa));
+  default:
+    return false;
+  }
+}
+
+bool
+sin_is_private(const sockaddr_in* sa) {
+  auto address = ntohl(sa->sin_addr.s_addr);
+
+  return (address & 0xff000000) == 0x0a000000 ||  // 10.0.0.0/8
+         (address & 0xfff00000) == 0xac100000 ||  // 172.16.0.0/12
+         (address & 0xffff0000) == 0xc0a80000 ||  // 192.168.0.0/16
+         (address & 0xffc00000) == 0x64400000;    // 100.64.0.0/10
+}
+
+bool
+sin6_is_private(const sockaddr_in6* sa) {
+  return (sa->sin6_addr.s6_addr[0] & 0xfe) == 0xfc;
+}
+
+bool
 sa_is_loopback(const sockaddr* sa) {
   switch (sa->sa_family) {
   case AF_INET:
