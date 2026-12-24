@@ -18,6 +18,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "net/virtual_socket.h"
 #include "torrent/exceptions.h"
 #include "torrent/net/socket_address.h"
 #include "torrent/system/types.h"
@@ -329,7 +330,9 @@ fd_close(int fd) {
   if (fd == STDIN_FILENO || fd == STDOUT_FILENO || fd == STDERR_FILENO)
     throw internal_error("torrent::fd_close: tried to close stdin/out/err");
 
-  if (fd__close(fd) == -1)
+  if (net::VirtualSocket::is_virtual(fd))
+    net::VirtualSocket::get(fd)->close();
+  else if (fd__close(fd) == -1)
     throw internal_error("torrent::fd_close: " + system::errno_enum_str(errno));
 
   LT_LOG_FD("fd_close succeeded");
@@ -561,6 +564,11 @@ fd_listen(int fd, int backlog) {
 
 bool
 fd_get_nonblock(int fd, bool* value) {
+  if (net::VirtualSocket::is_virtual(fd)) {
+    *value = true;
+    return true;
+  }
+
   int flags = fd__fcntl_int(fd, F_GETFL, 0);
 
   if (flags == -1) {
@@ -576,6 +584,12 @@ fd_get_nonblock(int fd, bool* value) {
 
 bool
 fd_get_socket_error(int fd, int* value) {
+  if (net::VirtualSocket::is_virtual(fd)) {
+    *value = net::VirtualSocket::get(fd)->socket_error();
+    LT_LOG_FD_VALUE("fd_get_socket_error() succeeded", *value);
+    return true;
+  }
+
   socklen_t length = sizeof(int);
 
   if (getsockopt(fd, SOL_SOCKET, SO_ERROR, value, &length) == -1) {
@@ -589,6 +603,11 @@ fd_get_socket_error(int fd, int* value) {
 
 bool
 fd_get_socket_error_using_peek(int fd, int* value) {
+  if (net::VirtualSocket::is_virtual(fd)) {
+    *value = net::VirtualSocket::get(fd)->socket_error();
+    return *value != 0;
+  }
+
   char buffer[1];
   ssize_t result = recv(fd, buffer, sizeof(buffer), MSG_PEEK | MSG_DONTWAIT);
 
@@ -605,6 +624,11 @@ fd_get_socket_error_using_peek(int fd, int* value) {
 
 bool
 fd_get_type(int fd, int* value) {
+  if (net::VirtualSocket::is_virtual(fd)) {
+    *value = SOCK_STREAM;
+    return true;
+  }
+
   socklen_t length = sizeof(int);
 
   if (getsockopt(fd, SOL_SOCKET, SO_TYPE, value, &length) == -1) {
@@ -618,6 +642,9 @@ fd_get_type(int fd, int* value) {
 
 c_sa_unique_ptr
 fd_get_peer_name(int fd) {
+  if (net::VirtualSocket::is_virtual(fd))
+    return sa_copy(net::VirtualSocket::get(fd)->peer_address());
+
   sockaddr_un sa_un{};
   sockaddr*   sa         = reinterpret_cast<sockaddr*>(&sa_un);
   socklen_t   sau_length = sizeof(sockaddr_un);
@@ -644,6 +671,9 @@ fd_get_peer_name(int fd) {
 
 c_sa_unique_ptr
 fd_get_socket_name(int fd) {
+  if (net::VirtualSocket::is_virtual(fd))
+    return sa_copy(net::VirtualSocket::get(fd)->socket_address());
+
   sockaddr_un sa_un{};
   sockaddr*   sa         = reinterpret_cast<sockaddr*>(&sa_un);
   socklen_t   sau_length = sizeof(sockaddr_un);
@@ -681,6 +711,9 @@ fd_set_dont_route(int fd, bool state) {
 
 bool
 fd_set_nonblock(int fd) {
+  if (net::VirtualSocket::is_virtual(fd))
+    return true;
+
   int flags = fd__fcntl_int(fd, F_GETFL, 0);
   if (flags == -1) {
     LT_LOG_FD_ERROR("fd_set_nonblock() failed reading flags");
@@ -709,6 +742,9 @@ fd_set_reuse_address(int fd, bool state) {
 
 bool
 fd_set_priority(int fd, int family, int priority) {
+  if (net::VirtualSocket::is_virtual(fd))
+    return true;
+
   int level;
   int opt;
 
@@ -760,6 +796,9 @@ fd_set_v6only(int fd, bool state) {
 
 bool
 fd_set_send_buffer_size(int fd, uint32_t size) {
+  if (net::VirtualSocket::is_virtual(fd))
+    return true;
+
   int opt = size;
 
   if (fd__setsockopt_int(fd, SOL_SOCKET, SO_SNDBUF, opt) == -1) {
@@ -773,6 +812,9 @@ fd_set_send_buffer_size(int fd, uint32_t size) {
 
 bool
 fd_set_receive_buffer_size(int fd, uint32_t size) {
+  if (net::VirtualSocket::is_virtual(fd))
+    return true;
+
   int opt = size;
 
   if (fd__setsockopt_int(fd, SOL_SOCKET, SO_RCVBUF, opt) == -1) {

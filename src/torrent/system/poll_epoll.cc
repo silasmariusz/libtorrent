@@ -11,6 +11,7 @@
 #include <sys/epoll.h>
 
 #include "net/event_fd.h"
+#include "net/virtual_socket.h"
 #include "torrent/exceptions.h"
 #include "torrent/ext/chrono.h"
 #include "torrent/net/fd.h"
@@ -101,6 +102,13 @@ PollInternal::modify(system::Event* event, unsigned short op, uint32_t mask, uin
     return;
 
   LT_LOG_EVENT("modify event : op:%hx mask:%hx", op, mask);
+
+  if (net::VirtualSocket::is_virtual(event->file_descriptor())) {
+    set_event_mask(event, mask);
+    net::VirtualSocket::get(event->file_descriptor())->set_interest(event, ((mask & EPOLLIN) ? net::VirtualSocket::flag_read : 0) |
+                                                                           ((mask & EPOLLOUT) ? net::VirtualSocket::flag_write : 0));
+    return;
+  }
 
   if (event->m_poll_event == nullptr)
     throw internal_error("PollInternal::modify(): event has no PollEvent associated: " + event->print_name_fd_str());
@@ -265,6 +273,11 @@ Poll::poll(std::chrono::microseconds timeout) {
     callback_interrupting = true;
   }
 
+  net::VirtualSocket::before_wait();
+
+  if (net::VirtualSocket::has_ready())
+    timeout = 0us;
+
   int nfds = ::epoll_wait(m_internal->m_fd,
                           m_internal->m_events.get(),
                           m_internal->m_max_events,
@@ -329,6 +342,9 @@ Poll::process() {
       count++;
     }
   }
+
+  if (net::VirtualSocket::has_ready())
+    count += net::VirtualSocket::process_ready();
 
   m_closed_events.clear();
   m_processing = false;
