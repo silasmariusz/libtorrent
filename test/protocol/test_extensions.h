@@ -7,6 +7,7 @@ class TestExtensions : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_pex_count_not_released_twice);
   CPPUNIT_TEST(test_pex_tick_state);
   CPPUNIT_TEST(test_pex_context_ticks);
+  CPPUNIT_TEST(test_pex_message_flags);
   CPPUNIT_TEST(test_pending_pex_transitions);
   CPPUNIT_TEST(test_pending_extension_priority);
   CPPUNIT_TEST(test_pending_extension_fallback);
@@ -19,6 +20,7 @@ public:
   void test_pex_count_not_released_twice();
   void test_pex_tick_state();
   void test_pex_context_ticks();
+  void test_pex_message_flags();
   void test_pending_pex_transitions();
   void test_pending_extension_priority();
   void test_pending_extension_fallback();

@@ -9,6 +9,7 @@
 
 #include "download/available_list.h"
 #include "download/download_context.h"
+#include "net/virtual_socket.h"
 #include "protocol/extensions.h"
 #include "protocol/peer_connection_base.h"
 #include "torrent/download_info.h"
@@ -19,6 +20,23 @@
 #include "torrent/peer/peer_list.h"
 
 namespace torrent::download {
+
+namespace {
+
+uint8_t
+pex_flags(const PeerConnectionBase* pcb) {
+  uint8_t flags = 0;
+
+  if (pcb->is_seeder())
+    flags |= ProtocolExtension::pex_flag_seed;
+
+  if (net::VirtualSocket::is_virtual(pcb->file_descriptor()))
+    flags |= ProtocolExtension::pex_flag_utp;
+
+  return flags;
+}
+
+} // namespace
 
 PeerExchange::PeerExchange(DownloadContext* context, DownloadInfo* info, ConnectionList* connection_list, PeerList* peer_list)
   : m_info(info),
@@ -96,8 +114,12 @@ PeerExchange::exchange() {
       message->set(buffer, buffer + message->length(), true);
     }
 
-    if (pcb->peer_info()->listen_port() != 0 && sa->sa_family == AF_INET)
-      current.push_back(SocketAddressCompact(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr, htons(pcb->peer_info()->listen_port())));
+    // The flags are sent once, so wait for the handshake that tells what the peer supports.
+    bool is_ready = pcb->extensions()->is_default() || !pcb->extensions()->is_initial_handshake();
+
+    if (is_ready && pcb->peer_info()->listen_port() != 0 && sa->sa_family == AF_INET)
+      current.push_back({SocketAddressCompact(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr, htons(pcb->peer_info()->listen_port())),
+                         pex_flags(pcb)});
 
     if (!pcb->extensions()->is_remote_supported(ProtocolExtension::UT_PEX))
       continue;
@@ -127,7 +149,7 @@ PeerExchange::exchange() {
 void
 PeerExchange::update_messages(pex_list current) {
   auto address_less = [](const auto& lhs, const auto& rhs) {
-    return lhs.addr < rhs.addr || (lhs.addr == rhs.addr && lhs.port < rhs.port);
+    return lhs.address.addr < rhs.address.addr || (lhs.address.addr == rhs.address.addr && lhs.address.port < rhs.address.port);
   };
 
   std::sort(current.begin(), current.end(), address_less);
