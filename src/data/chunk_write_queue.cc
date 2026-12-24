@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <pthread.h>
 #include <system_error>
 #include <unistd.h>
 #include <utility>
@@ -18,6 +19,11 @@
 #ifdef __linux__
 #include <linux/magic.h>
 #include <sys/vfs.h>
+
+// Missing in older kernel headers.
+#ifndef XFS_SUPER_MAGIC
+#define XFS_SUPER_MAGIC 0x58465342
+#endif
 #endif
 
 namespace torrent {
@@ -41,7 +47,6 @@ writes_through_page_cache([[maybe_unused]] int fd) {
   case BTRFS_SUPER_MAGIC:
   case EXT4_SUPER_MAGIC:
   case F2FS_SUPER_MAGIC:
-  case OVERLAYFS_SUPER_MAGIC:
   case TMPFS_MAGIC:
   case XFS_SUPER_MAGIC:
     return true;
@@ -82,7 +87,7 @@ bool
 ChunkWriteQueue::push(ChunkList* chunk_list, const ChunkHandle& handle, uint32_t offset, data_ptr& data, uint32_t length) {
   auto request = std::make_unique<Request>();
 
-  if (!has_thread_for_request() || !add_segments(request.get(), handle.chunk(), offset, data.get(), length))
+  if (!add_segments(request.get(), handle.chunk(), offset, data.get(), length) || !has_thread_for_request())
     return false;
 
   auto itr = m_chunks.find(handle.object());
@@ -168,6 +173,15 @@ ChunkWriteQueue::remove(ChunkList* chunk_list) {
   m_errors.erase(chunk_list);
 
   resume_readers();
+}
+
+bool
+ChunkWriteQueue::has_error(const ChunkList* chunk_list) {
+  auto lock = std::scoped_lock(m_mutex);
+
+  return std::any_of(m_written_requests.begin(), m_written_requests.end(), [chunk_list](const auto& request) {
+      return request->chunk_list == chunk_list && request->error != 0;
+    });
 }
 
 void
@@ -266,6 +280,12 @@ ChunkWriteQueue::has_thread_for_request() {
 
 void
 ChunkWriteQueue::write_requests() {
+#if defined(HAS_PTHREAD_SETNAME_NP_DARWIN)
+  pthread_setname_np("rtorrent-write");
+#elif defined(HAS_PTHREAD_SETNAME_NP_GENERIC)
+  pthread_setname_np(pthread_self(), "rtorrent-write");
+#endif
+
   auto lock = std::unique_lock(m_mutex);
 
   while (true) {
@@ -286,10 +306,10 @@ ChunkWriteQueue::write_requests() {
 
     lock.lock();
 
+    // Added before the disk thread is let go, so that has_error() is true once the hash is known.
     auto* writes = request->writes;
     m_written_requests.push_back(std::move(request));
 
-    // Added before the disk thread is let go, so that a write error is known before the failed hash.
     if (!std::exchange(m_is_callback_pending, true))
       main_thread::callback([this] { process_written(); });
 

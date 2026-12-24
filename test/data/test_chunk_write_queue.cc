@@ -245,8 +245,15 @@ test_chunk_write_queue::test_write_error_is_reported() {
   push_block(0, 'a');
   push_block(block_length, 'b');
 
+  // The hash of the chunk may arrive before the error is reported.
+  m_write_queue->wait_until_written(m_handle.object());
+
+  CPPUNIT_ASSERT(m_errors.empty());
+  CPPUNIT_ASSERT(m_write_queue->has_error(m_chunk_list.get()));
+
   CPPUNIT_ASSERT(process_until([this] { return m_write_queue->bytes() == 0; }));
 
+  CPPUNIT_ASSERT(!m_write_queue->has_error(m_chunk_list.get()));
   CPPUNIT_ASSERT(!m_errors.empty());
   CPPUNIT_ASSERT(m_errors.front() == "Could not write a block: " + std::string(std::strerror(EBADF)));
   CPPUNIT_ASSERT(m_handle.object()->writable() == 1);

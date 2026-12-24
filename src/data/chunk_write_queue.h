@@ -58,6 +58,10 @@ public:
   // Drops the waiting blocks of the chunk list and releases its chunks.
   void                remove(ChunkList* chunk_list);
 
+  // True from a failed write until the main thread has reported it, thus the chunk list's failed
+  // hashes say nothing about the peers.
+  bool                has_error(const ChunkList* chunk_list);
+
   // The slot is called once, when the queue has room again.
   void                add_reader(void* reader, slot_void slot);
   void                remove_reader(void* reader);

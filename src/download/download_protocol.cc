@@ -203,8 +203,6 @@ DownloadProtocol::close() {
   // requests to be lost. TODO: Check that this is valid.
 //   m_trackerManager->close();
 
-  ThreadDisk::thread_disk()->chunk_write_queue()->remove(m_chunk_list.get());
-
   m_delegator.transfer_list()->clear();
 
   file_list()->close();
@@ -377,6 +375,10 @@ DownloadProtocol::receive_chunk_hash_done(const ChunkHandle& handle, bool matche
     receive_chunk_hash_succeeded(handle);
     return;
   }
+
+  // The write queue is about to report the error and close the download.
+  if (ThreadDisk::thread_disk()->chunk_write_queue()->has_error(m_chunk_list.get()))
+    return;
 
   m_delegator.transfer_list()->hash_failed(handle.index(), handle.chunk());
 }
