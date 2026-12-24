@@ -942,6 +942,9 @@ struct UTPSocket {
 	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
 	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
+	// Whether the next `length` bytes in order are more than a correct peer sends: more than the
+	// receive window, and what the reorder buffer held on top of it, wait for the application.
+	[[nodiscard]] bool is_beyond_window(size_t length);
 	// Remove packet `seq` from the reorder buffer. Returns its entry, for the caller to pass
 	// to free_inbuf_entry(), or NULL if it is not held.
 	[[nodiscard]] void *take_reorder_entry(size_t seq) noexcept;
@@ -1626,6 +1629,13 @@ bool UTPSocket::is_full(int bytes, bool resend)
 	}
 	set_send_limit(SEND_LIMIT_APP);
 	return false;
+}
+
+bool UTPSocket::is_beyond_window(size_t length)
+{
+	// after a close nothing is read
+	if (length == 0 || state == CS_FIN_SENT) return false;
+	return utp_call_get_read_buffer_size(ctx, this) + length > opt_rcvbuf + reorder_cap();
 }
 
 void UTPSocket::notify_writable()
@@ -3963,7 +3973,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// The packets carry ack_nr: an in-order DATA or FIN packet moves it
 	// below, so for one, flush once it has.
 	// The writable callback comes after that flush: a write in it goes behind the resends.
-	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && (conn->state == CS_CONNECTED
+	bool const beyond_window = pk_flags != ST_STATE && seqnr == 0
+		&& conn->is_beyond_window((size_t)(packet_end - data));
+	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && !beyond_window && (conn->state == CS_CONNECTED
 		|| conn->state == CS_CONNECTED_FULL || conn->state == CS_FIN_SENT);
 	if (!moves_ack_nr) {
 		if (conn->state != CS_DESTROY) conn->flush_packets();
@@ -3980,6 +3992,18 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	if (conn->state != CS_CONNECTED &&
 		conn->state != CS_CONNECTED_FULL &&
 		conn->state != CS_FIN_SENT) {
+		return 0;
+	}
+
+	// Drop what a correct peer would not have sent, without an ACK for it. The application
+	// may have stopped reading, and nothing else bounds the bytes that wait for it.
+	if (beyond_window) {
+
+		#if UTP_DEBUG_LOGGING
+		conn->log(UTP_LOG_DEBUG, "Got Data past the receive window len:%u (rb:%u)", (uint)(packet_end - data),
+			(uint)utp_call_get_read_buffer_size(conn->ctx, conn));
+		#endif
+		conn->schedule_ack();
 		return 0;
 	}
 
