@@ -5037,7 +5037,8 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 // whole run is still accepted; the packets the flush does not send wait for an ACK.
 ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_iovecs)
 {
-	static utp_iovec iovec[UTP_IOV_MAX];
+	// Not static: UTP_SENDTO may write to another socket, and another thread to another context
+	utp_iovec iovec[UTP_IOV_MAX];
 
 	assert(conn);
 	if (!conn) return -1;
