@@ -38,6 +38,7 @@ struct UdpRouterInfo {
   static constexpr bool require_external_transaction_id = true;
   static constexpr bool supports_unknown_callback       = true;
   static constexpr bool use_reentrant_process           = true;
+  static constexpr bool may_share_utp_socket            = true;
 
   static int          empty_write();
   static key_type     peek_transaction_id(const sockaddr* address, ProtocolBuffer<2048>& buffer);

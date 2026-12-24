@@ -1,14 +1,18 @@
 #ifndef LIBTORRENT_NET_UDP_ROUTER_IMPL_H
 #define LIBTORRENT_NET_UDP_ROUTER_IMPL_H
 
+#include <algorithm>
 #include <cassert>
 #include <cerrno>
 #include <cinttypes>
+#include <cstring>
 
 #include "net/udp_router_base.h"
+#include "net/utp_manager.h"
 #include "torrent/net/resolver.h"
 #include "torrent/net/socket_address.h"
 #include "torrent/runtime/network_config.h"
+#include "torrent/runtime/network_manager.h"
 #include "torrent/runtime/socket_manager.h"
 #include "torrent/system/callbacks.h"
 #include "torrent/system/poll.h"
@@ -79,12 +83,23 @@ UdpRouterBase<Info>::open_impl(int family, uint16_t port) {
       open_flags |= fd_flag_v6only;
   }
 
-  int fd = open_socket(family, open_flags, bind_address.get(), device_name);
+  int fd = -1;
+
+  if constexpr (Info::may_share_utp_socket)
+    fd = runtime::network_manager()->utp_manager()->share_socket(bind_address.get(), device_name, [this](auto... args) {
+        receive_shared_datagram(args...);
+      });
+
+  m_is_shared = fd != -1;
+
+  if (!m_is_shared)
+    fd = open_socket(family, open_flags, bind_address.get(), device_name);
 
   if (fd == -1)
     return;
 
-  LT_UR_LOG("opened udp router : family:%s bind_address:%s", system::sa_family_enum(family), sa_pretty_str(bind_address.get()).c_str());
+  LT_UR_LOG("opened udp router : family:%s bind_address:%s shared:%i",
+            system::sa_family_enum(family), sa_pretty_str(bind_address.get()).c_str(), m_is_shared);
 
   register_socket(fd, std::move(bind_address), device_name);
 }
@@ -377,6 +392,9 @@ UdpRouterBase<Info>::register_socket(int fd, sa_unique_ptr bind_address, const s
   set_socket_device_name(device_name);
 
   runtime::socket_manager()->register_event_or_throw(this, runtime::category_internal, [this]() {
+      if (m_is_shared)
+        return;
+
       this_thread::poll()->open(this);
       this_thread::poll()->insert_read(this);
     });
@@ -394,7 +412,10 @@ UdpRouterBase<Info>::close_socket() {
     this_thread::resolver()->cancel(m_resolver_callback_id);
 
   runtime::socket_manager()->unregister_event_or_throw(this, [this]() {
-      this_thread::poll()->remove_and_close(this);
+      if (m_is_shared)
+        runtime::network_manager()->utp_manager()->stop_sharing(router_family());
+      else
+        this_thread::poll()->remove_and_close(this);
 
       fd_close_and_clear(file_descriptor_ref());
       set_socket_address(sa_make_unspec());
@@ -504,6 +525,22 @@ UdpRouterBase<Info>::try_write_with_queues(key_type id, connection_info* info) {
   return true;
 }
 
+template <typename Info>
+bool
+UdpRouterBase<Info>::is_address_error(int err) {
+  switch (err) {
+  case EHOSTUNREACH:
+  case ENETUNREACH:
+  case EADDRNOTAVAIL:
+  case EINVAL:
+  case EACCES:
+  case EPERM:
+    return true;
+  default:
+    return false;
+  }
+}
+
 // Returns EAGAIN for all temporary errors.
 
 template <typename Info>
@@ -534,7 +571,7 @@ UdpRouterBase<Info>::try_write(key_type id, connection_info* info) {
       return EAGAIN;
 
     // To properly handle this, try_write() returning true means we don't touch the connection again.
-    if (err == EHOSTUNREACH || err == ENETUNREACH || err == EADDRNOTAVAIL || err == EINVAL || err == EACCES || err == EPERM) {
+    if (is_address_error(err)) {
       if (err == EINVAL || err == EACCES || err == EPERM)
         LT_UR_LOG("failed to write datagram : address:%s errno:%s", sa_pretty_str(info->address.get()).c_str(), system::errno_enum_str(err).c_str());
 
@@ -570,6 +607,15 @@ UdpRouterBase<Info>::do_write(key_type id, connection_info* info) {
 
   auto address       = info->address.get();
   auto bytes_written = write_datagram_sa(buffer.begin(), buffer.size_end(), address);
+
+  if (bytes_written == -1 && m_is_shared) {
+    // An ICMP error for an earlier packet, also one of a uTP stream, is reported once by whatever call comes next.
+    bytes_written = write_datagram_sa(buffer.begin(), buffer.size_end(), address);
+
+    // No one polls for room in the send buffer here: the packet counts as lost on the way and the timeout sends it again.
+    if (bytes_written == -1 && !is_address_error(errno))
+      return 0;
+  }
 
   if (bytes_written == -1) {
     if (errno == 0)
@@ -719,6 +765,23 @@ UdpRouterBase<Info>::process_datagram(sockaddr* address, buffer_type& buffer, [[
     if (!itr->second.process(transaction_id, buffer))
       disconnect_unsafe(itr);
   }
+}
+
+template <typename Info>
+void
+UdpRouterBase<Info>::receive_shared_datagram(const sockaddr* address, const uint8_t* data, size_t length) {
+  sa_inet_union from_sa;
+  buffer_type   buffer;
+
+  // A longer one is cut off, like in event_read().
+  length = std::min<size_t>(length, buffer.reserved());
+
+  sa_copy_to_inet_union(address, from_sa);
+  std::memcpy(buffer.begin(), data, length);
+
+  buffer.reset();
+  buffer.set_end(length);
+  process_datagram(&from_sa.sa, buffer, length);
 }
 
 template <typename Info>
