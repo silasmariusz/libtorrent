@@ -3,6 +3,7 @@
 #include "test/protocol/test_extensions.h"
 
 #include <arpa/inet.h>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -37,7 +38,28 @@ public:
   bool has_pending_pex() const { return m_up.has_pending_pex(); }
   auto* buffer() { return m_up.protocol->buffer(); }
   void flush_extension() { m_extension_message.clear(); buffer()->reset(); }
+  auto extension_message() const { return std::string(m_extension_message.data(), m_extension_message.length()); }
 };
+
+void
+receive_handshake(torrent::ProtocolExtension* extensions, const std::string& message) {
+  extensions->read_start(torrent::ProtocolExtension::HANDSHAKE, message.size(), false);
+  std::memcpy(extensions->read_position(), message.data(), message.size());
+  extensions->read_move(message.size());
+
+  CPPUNIT_ASSERT(extensions->read_done());
+}
+
+torrent::protocol::HolepunchMessage
+make_holepunch_message() {
+  torrent::protocol::HolepunchMessage message;
+
+  message.type                         = torrent::protocol::HolepunchMessage::rendezvous;
+  message.address.inet.sin_family      = AF_INET;
+  message.address.inet.sin_addr.s_addr = inet_addr("203.0.113.7");
+  message.address.inet.sin_port        = htons(6881);
+  return message;
+}
 
 } // namespace
 
@@ -252,4 +274,64 @@ TestExtensions::test_pending_extension_pex_off() {
   CPPUNIT_ASSERT(connection.send_pending_extension());
   CPPUNIT_ASSERT(!connection.has_pending_pex());
   CPPUNIT_ASSERT(!extensions->has_pending_message());
+}
+
+void
+TestExtensions::test_holepunch_handshake() {
+  torrent::download::DownloadContext context;
+  auto download = std::make_unique<torrent::DownloadProtocol>(&context);
+
+  auto handshake = [&](bool enabled) {
+      torrent::ProtocolExtension extensions;
+      extensions.set_info(nullptr, download.get());
+
+      if (enabled)
+        extensions.set_local_enabled(torrent::ProtocolExtension::UT_HOLEPUNCH);
+
+      auto message = extensions.generate_handshake_message();
+      auto result  = std::string(message.data(), message.length());
+
+      message.clear();
+      return result;
+    };
+
+  CPPUNIT_ASSERT(handshake(false).find("ut_holepunch") == std::string::npos);
+  CPPUNIT_ASSERT(handshake(true).find("1:md12:ut_holepunchi3e") != std::string::npos);
+}
+
+void
+TestExtensions::test_holepunch_goes_first() {
+  extension_connection connection;
+  auto* extensions = connection.extensions();
+  auto  message    = make_holepunch_message();
+
+  extensions->set_remote_supported(torrent::ProtocolExtension::UT_PEX);
+  connection.schedule_pex();
+
+  // The peer has not said that it takes part.
+  CPPUNIT_ASSERT(!extensions->push_holepunch(message));
+
+  receive_handshake(extensions, "d1:md12:ut_holepunchi7eee");
+  CPPUNIT_ASSERT_EQUAL(uint8_t{7}, extensions->id(torrent::ProtocolExtension::UT_HOLEPUNCH));
+  CPPUNIT_ASSERT(extensions->push_holepunch(message));
+
+  CPPUNIT_ASSERT(connection.send_pending_extension());
+  CPPUNIT_ASSERT_EQUAL(message.str(), connection.extension_message());
+  CPPUNIT_ASSERT(!extensions->has_holepunch());
+  CPPUNIT_ASSERT(connection.has_pending_pex());
+}
+
+void
+TestExtensions::test_holepunch_queue_is_limited() {
+  torrent::ProtocolExtension extensions;
+
+  receive_handshake(&extensions, "d1:md12:ut_holepunchi7eee");
+
+  for (size_t i = 0; i != torrent::ProtocolExtension::max_holepunch_queue_size; ++i)
+    CPPUNIT_ASSERT(extensions.push_holepunch(make_holepunch_message()));
+
+  CPPUNIT_ASSERT(!extensions.push_holepunch(make_holepunch_message()));
+
+  extensions.pop_holepunch().clear();
+  CPPUNIT_ASSERT(extensions.push_holepunch(make_holepunch_message()));
 }
