@@ -104,7 +104,8 @@ NetworkManager::cleanup() {
 
 std::vector<std::pair<const char*, uint64_t>>
 NetworkManager::utp_statistics() const {
-  const auto& stats = m_utp_manager->stats();
+  const auto& stats      = m_utp_manager->stats();
+  const auto& hole_punch = m_utp_manager->hole_punch_stats();
 
   return {
     { "streams",       m_utp_manager->stream_count() },
@@ -121,6 +122,11 @@ NetworkManager::utp_statistics() const {
     { "sent_messages", stats.sent_messages },
     { "sent_calls",    stats.sent_calls },
     { "sent_dropped",  stats.sent_dropped },
+    { "hole_punch_asked",      hole_punch.asked },
+    { "hole_punch_refused",    hole_punch.refused },
+    { "hole_punch_relayed",    hole_punch.relayed },
+    { "hole_punch_dialled",    hole_punch.dialled },
+    { "hole_punch_connected",  hole_punch.connected },
   };
 }
 
