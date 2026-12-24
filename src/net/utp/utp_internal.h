@@ -198,6 +198,8 @@ struct struct_utp_context {
 	UTPSocket *last_utp_socket;
 	std::vector<UTPSocket*> ack_sockets;
 	std::vector<RST_Info> rst_info;
+	// The payload bytes all reorder buffers hold
+	size_t reorder_bytes;
 	SharedWindow shared_window;
 	// The connections that wait for room in it, the longest wait first
 	UTPSocket *first_waiting;
