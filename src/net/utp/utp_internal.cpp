@@ -251,6 +251,9 @@ static const byte UTP_EXT_PADDING = 255;
 static constexpr size_t SACK_MAX_BYTES = 124;
 static_assert(SACK_MAX_BYTES % 4 == 0 && SACK_MAX_BYTES <= 255, "a multiple of 4 that fits the length byte");
 
+// The packets an ACK can report on, from the first missing one: that one, and one for each bit.
+static constexpr int ACK_REACH_PACKETS = int(SACK_MAX_BYTES) * 8 + 1;
+
 struct PACKED_ATTRIBUTE PacketFormatAckV1 {
 	PacketFormatV1 pf;
 	byte ext_next;
@@ -672,6 +675,9 @@ struct UTPSocket {
 	// seq_nr and ack_nr of the packet max_window_user came from
 	uint16 window_seq_nr;
 	uint16 window_ack_nr;
+	// The first packet past what the peer's last ACK could report on. It may have arrived long before
+	// the next ACK reports it, so it gives no round trip sample then.
+	uint16 first_unreportable_seq_nr;
 	// the peer's timestamp of the packet max_window_user came from
 	uint32 window_usec;
 	CONN_STATE state;
@@ -2659,8 +2665,11 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
 		mtu_log("ACK");
 	}
 
-	// if we never re-sent the packet, update the RTT estimate
-	if (pkt->transmissions == 1) {
+	// If we never re-sent the packet, update the RTT estimate. A packet that was past the reach of the
+	// ACK before this one waited at the peer for a hole to close: its round trip would be as long as the
+	// recovery, and so would the timeout.
+	const bool was_reportable = ((first_unreportable_seq_nr - 1 - seq) & ACK_NR_MASK) < 0x8000;
+	if (pkt->transmissions == 1 && was_reportable) {
 		// Estimate the round trip time. A UTP_GET_MICROSECONDS that steps back
 		// (or an earlier arrival time) gives no sample.
 		if (now >= pkt->time_sent) {
@@ -3369,6 +3378,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 
 	// this happens when we receive an old ack nr
 	if (acks > conn->cur_window_packets) acks = 0;
+	conn->first_unreportable_seq_nr = conn->seq_nr - conn->cur_window_packets + ACK_REACH_PACKETS;
 
 	// figure out how many bytes were acked
 	size_t acked_bytes = 0;
@@ -4300,6 +4310,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->max_window_user		= 255 * PACKET_SIZE;
 	conn->window_seq_nr			= 0;
 	conn->window_ack_nr			= 0;
+	conn->first_unreportable_seq_nr	= 0;
 	conn->window_usec			= 0;
 	conn->cur_window_packets	= 0;
 	conn->flush_from			= conn->seq_nr;
