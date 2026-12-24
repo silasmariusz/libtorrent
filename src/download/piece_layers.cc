@@ -9,6 +9,7 @@
 
 #include "protocol/hash_request.h"
 #include "torrent/exceptions.h"
+#include "torrent/object.h"
 
 namespace torrent {
 
@@ -68,6 +69,37 @@ PieceLayers::set_layer(size_t file_index, const std::string& layer) {
 
   file.layers = std::move(layers);
   return true;
+}
+
+bool
+PieceLayers::load(const Object& layers) {
+  for (size_t i = 0; i < m_files.size(); i++) {
+    std::string root(m_files[i].root.data(), m_files[i].root.size());
+
+    if (m_files[i].has_layer() || !layers.has_key(root))
+      continue;
+
+    if (!layers.has_key_string(root) || !set_layer(i, layers.get_key_string(root)))
+      return false;
+  }
+
+  return true;
+}
+
+void
+PieceLayers::save(Object& layers) const {
+  for (const auto& file : m_files) {
+    if (!file.has_layer() || file.size_chunks == 1)
+      continue;
+
+    const auto& hashes = file.layers.front();
+    layers.insert_key(std::string(file.root.data(), file.root.size()), std::string(hashes.front().data(), hashes.size() * sizeof(Sha256Digest)));
+  }
+}
+
+bool
+PieceLayers::is_complete() const {
+  return std::all_of(m_files.begin(), m_files.end(), [](const auto& file) { return file.has_layer(); });
 }
 
 const char*
