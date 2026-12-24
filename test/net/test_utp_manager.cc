@@ -265,6 +265,18 @@ test_utp_manager::test_safe_mode_leaves_local_peers_to_tcp() {
 }
 
 void
+test_utp_manager::test_open_again_keeps_the_socket() {
+  OpenManager open;
+
+  open.send(packet_syn, 100, first_sequence_number, 0);
+  open.open(torrent::UTP_MODE_FULL);
+  poll_once();
+
+  // The packet was waiting in the socket.
+  CPPUNIT_ASSERT_EQUAL(size_t{1}, open.manager.stream_count());
+}
+
+void
 test_utp_manager::test_packet_from_port_zero_is_dropped() {
 #ifdef __GLIBC__
   OpenManager open;
@@ -285,6 +297,7 @@ void test_utp_manager::test_flood_of_requests_leaves_room() {}
 void test_utp_manager::test_silent_request_is_given_up() {}
 void test_utp_manager::test_timers_run_when_the_scheduler_stands_still() {}
 void test_utp_manager::test_safe_mode_leaves_local_peers_to_tcp() {}
+void test_utp_manager::test_open_again_keeps_the_socket() {}
 void test_utp_manager::test_packet_from_port_zero_is_dropped() {}
 
 #endif

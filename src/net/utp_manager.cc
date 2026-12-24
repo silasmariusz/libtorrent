@@ -12,6 +12,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <net/if.h>
 #include <netinet/in.h>
 #include <netinet/udp.h>
 #include <random>
@@ -185,6 +186,8 @@ public:
   bool                is_inet6() const      { return m_address->sa_family == AF_INET6; }
   bool                is_dual_stack() const { return m_dual_stack; }
   bool                is_bound_to(const sockaddr* sa, const std::string& device_name) const;
+  bool                is_open_as(const sockaddr* bind_address, const std::string& device_name, uint16_t port, bool v6only) const;
+  void                update_priority();
   int                 receive_buffer_size() const;
   const sockaddr*     address() const       { return m_address.get(); }
 
@@ -261,6 +264,8 @@ private:
   UtpManager::Internal*      m_manager;
   c_sa_unique_ptr            m_address;
   std::string                m_device_name;
+  unsigned int               m_device_index{};
+  int                        m_priority{};
   bool                       m_dual_stack{};
   bool                       m_can_send_segmented{};
   uint64_t                   m_segmented_after{};
@@ -668,10 +673,6 @@ UtpSocket::open(const sockaddr* bind_address, const std::string& device_name, ui
     return false;
   }
 
-  if (auto priority = runtime::network_config()->priority(); priority != runtime::NetworkConfig::iptos_default)
-    if (!fd_set_priority(fd, bind_address->sa_family, priority))
-      LT_LOG("could not set the priority : %s", system::errno_enum_str(errno).c_str());
-
   // The kernel lowers these to its own maximum.
   fd_set_send_buffer_size(fd, udp_send_buffer_size);
   fd_set_receive_buffer_size(fd, udp_receive_buffer_size);
@@ -700,13 +701,16 @@ UtpSocket::open(const sockaddr* bind_address, const std::string& device_name, ui
   }
 #endif
 
-  m_address     = std::move(address);
-  m_device_name = device_name;
-  m_dual_stack  = bind_address->sa_family == AF_INET6 && !v6only;
-  m_blocked     = false;
-  m_send_buffer = std::make_unique<uint8_t[]>(send_buffer_size);
+  m_address      = std::move(address);
+  m_device_name  = device_name;
+  m_device_index = ::if_nametoindex(device_name.c_str());
+  m_priority     = runtime::NetworkConfig::iptos_default;
+  m_dual_stack   = bind_address->sa_family == AF_INET6 && !v6only;
+  m_blocked      = false;
+  m_send_buffer  = std::make_unique<uint8_t[]>(send_buffer_size);
 
   set_file_descriptor(fd);
+  update_priority();
 
   runtime::socket_manager()->register_event_or_throw(this, runtime::category_internal, [this]() {
       this_thread::poll()->open(this);
@@ -739,6 +743,30 @@ UtpSocket::close() {
 bool
 UtpSocket::is_bound_to(const sockaddr* sa, const std::string& device_name) const {
   return is_open() && sa_equal(m_address.get(), sa) && m_device_name == device_name;
+}
+
+// A device that was removed and made again has another index, and the socket stays with the old one.
+bool
+UtpSocket::is_open_as(const sockaddr* bind_address, const std::string& device_name, uint16_t port, bool v6only) const {
+  auto address = sa_copy(bind_address);
+  sa_set_port(address.get(), port);
+
+  return is_bound_to(address.get(), device_name) &&
+         m_device_index == ::if_nametoindex(device_name.c_str()) &&
+         m_dual_stack == (bind_address->sa_family == AF_INET6 && !v6only);
+}
+
+void
+UtpSocket::update_priority() {
+  auto priority = runtime::network_config()->priority();
+
+  if (priority == m_priority)
+    return;
+
+  if (!fd_set_priority(file_descriptor(), m_address->sa_family, priority))
+    LT_LOG("could not set the priority : %s", system::errno_enum_str(errno).c_str());
+
+  m_priority = priority;
 }
 
 void
@@ -1502,6 +1530,10 @@ UtpManager::Internal::destroy_context() {
 
 void
 UtpManager::Internal::set_mode(utp_mode new_mode) {
+  // Safe mode sends the local peers to TCP, and full mode has to find out first that TCP works.
+  if (new_mode != mode)
+    accept_policy.clear();
+
   mode = new_mode;
 
   utp_context_set_option(context, UTP_SHARED_WINDOW, mode == UTP_MODE_SAFE ? safe_queue_delay : 0);
@@ -1907,21 +1939,37 @@ UtpManager::is_tcp_port_open(int family) const {
 
 bool
 UtpManager::open(const open_options& options) {
-  close_sockets();
+  bool v6only = options.inet_address != nullptr || options.block_ipv4in6;
+
+  auto is_right = [&options](const auto& socket, const sockaddr* address, const std::string& device_name, bool v6only) {
+      if (address == nullptr)
+        return socket == nullptr;
+
+      return socket != nullptr && socket->is_open_as(address, device_name, options.port, v6only);
+    };
+
+  // While a port is closed the kernel answers its packets with "port unreachable", and a peer that hears this drops its
+  // connection. So the sockets stay open when only something else changed.
+  if (!is_right(m_internal->socket_inet, options.inet_address, options.inet_device_name, false) ||
+      !is_right(m_internal->socket_inet6, options.inet6_address, options.inet6_device_name, v6only))
+    close_sockets();
 
   m_internal->create_context();
   m_internal->set_mode(options.mode);
 
-  if (options.inet_address != nullptr) {
-    m_internal->socket_inet = std::make_unique<UtpSocket>(m_internal.get());
-    m_internal->socket_inet->open(options.inet_address, options.inet_device_name, options.port, false);
-  }
+  auto open_socket = [this, &options](auto& socket, const sockaddr* address, const std::string& device_name, bool v6only) {
+      if (address == nullptr)
+        return;
 
-  if (options.inet6_address != nullptr) {
-    m_internal->socket_inet6 = std::make_unique<UtpSocket>(m_internal.get());
-    m_internal->socket_inet6->open(options.inet6_address, options.inet6_device_name, options.port,
-                                   options.inet_address != nullptr || options.block_ipv4in6);
-  }
+      if (socket != nullptr)
+        return socket->update_priority();
+
+      socket = std::make_unique<UtpSocket>(m_internal.get());
+      socket->open(address, device_name, options.port, v6only);
+    };
+
+  open_socket(m_internal->socket_inet, options.inet_address, options.inet_device_name, false);
+  open_socket(m_internal->socket_inet6, options.inet6_address, options.inet6_device_name, v6only);
 
   if (!is_open()) {
     close();

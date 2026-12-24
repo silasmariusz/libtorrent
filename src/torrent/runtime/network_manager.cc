@@ -126,12 +126,12 @@ NetworkManager::utp_statistics() const {
 
 void
 NetworkManager::utp_open_unsafe() {
-  m_utp_manager->close_sockets();
-
   auto mode = network_config()->utp_mode();
 
-  if (m_listen_port == 0 || mode == UTP_MODE_OFF || network_config()->is_block_udp())
+  if (m_listen_port == 0 || mode == UTP_MODE_OFF || network_config()->is_block_udp()) {
+    m_utp_manager->close_sockets();
     return;
+  }
 
   NetworkConfig::listen_addresses listen_addresses;
 
@@ -370,22 +370,25 @@ void
 NetworkManager::listen_restart_unsafe() {
   assert(std::this_thread::get_id() == main_thread::thread_id());
 
-  listen_close_unsafe();
+  // The UDP sockets that are still right stay open, see UtpManager::open().
+  m_listen_inet->close();
+  m_listen_inet6->close();
 
   // TODO: If listen port was always 0, we need to properly open it using port range/randomizing.
-  if (m_listen_port == 0)
+  if (m_listen_port == 0 || !is_network_initialized() || network_config()->is_block_incoming()) {
+    m_utp_manager->close_sockets();
     return;
-
-  if (!is_network_initialized() || network_config()->is_block_incoming())
-    return;
+  }
 
   try {
-    listen_open_unsafe(m_listen_port, m_listen_port);
+    if (listen_open_unsafe(m_listen_port, m_listen_port))
+      return;
 
   } catch (const base_error& e) {
     LT_LOG_ERROR("Could not restart listen socket: %" PRIu16 " : %s", m_listen_port, e.what());
-    return;
   }
+
+  m_utp_manager->close_sockets();
 }
 
 } // namespace torrent::runtime
