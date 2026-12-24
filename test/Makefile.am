@@ -191,7 +191,9 @@ LibTorrent_Test_Net_SOURCES = $(LibTorrent_Test_Common) \
 	net/test_udns_parse.cc \
 	net/test_udns_parse.h \
 	net/test_udns_resolver.cc \
-	net/test_udns_resolver.h
+	net/test_udns_resolver.h \
+	net/test_utp_buffers.cc \
+	net/test_utp_buffers.h
 
 LibTorrent_Test_Tracker_SOURCES = $(LibTorrent_Test_Common) \
 	tracker/test_udp_router.cc \
