@@ -23,6 +23,7 @@
 #include "data/hash_checker.h"
 #include "download/available_list.h"
 #include "download/download_core.h"
+#include "download/download_protocol.h"
 #include "helpers/test_main_thread.h"
 #include "helpers/test_utils.h"
 #include "net/address_list.h"
@@ -1340,6 +1341,80 @@ test_torrent::test_v2_download_initial_hash_results() {
     const auto* bitfield = download.file_list()->bitfield();
     CPPUNIT_ASSERT_EQUAL(uint32_t(matches ? 4 : 3), download.file_list()->completed_chunks());
     CPPUNIT_ASSERT_EQUAL(matches, bitfield->get(3));
+    CPPUNIT_ASSERT_EQUAL(matches, download.file_list()->is_done());
+  }
+}
+
+void
+test_torrent::test_v2_magnet() {
+  const std::string hash_v1 = std::string(40, '1');
+  const std::string hash_v2 = std::string(40, '2') + std::string(24, '3');
+  const std::string btih    = "xt=urn:btih:" + hash_v1;
+  const std::string btmh    = "xt=urn:btmh:1220" + hash_v2;
+
+  // The v1 hash of a hybrid torrent is used if there is one.
+  const std::pair<std::string, std::string> valid_magnets[] = {
+    { "magnet:?" + btmh, hash_v2 },
+    { "magnet:?" + btmh + "&dn=name", hash_v2 },
+    { "magnet:?" + btih + "&" + btmh, hash_v1 },
+    { "magnet:?" + btmh + "&" + btih, hash_v1 },
+    { "magnet:?" + btih + "&xt=urn:btmh:1220", hash_v1 },
+  };
+
+  for (const auto& [uri, hash] : valid_magnets) {
+    scoped_download added;
+    CPPUNIT_ASSERT_NO_THROW_MESSAGE(uri, added.download = downloads()->add_new(create_magnet(uri), 0));
+
+    CPPUNIT_ASSERT(added.download.info()->is_meta_download());
+    CPPUNIT_ASSERT_EQUAL_MESSAGE(uri, from_hex(hash.substr(0, 40)), added.download.info()->hash().str());
+    CPPUNIT_ASSERT_EQUAL(hash.substr(0, 40) + ".meta", added.download.info()->name().str());
+    CPPUNIT_ASSERT_EQUAL(from_hex(hash), added.download.bencode()->get_key("info").get_key_string("pieces"));
+  }
+
+  for (const auto& topic : {"1220" + hash_v2.substr(2), "1220" + hash_v2 + "33", "1120" + hash_v2, "1220z" + hash_v2.substr(1), std::string()})
+    CPPUNIT_ASSERT_THROW_MESSAGE(topic, downloads()->add_new(create_magnet("magnet:?xt=urn:btmh:" + topic), 0), torrent::input_error);
+
+  scoped_download added{downloads()->add_new(create_magnet("magnet:?" + btmh), 0)};
+  auto reloaded = std::make_unique<torrent::Object>(*added.download.bencode());
+  downloads()->remove(added.download);
+  added.download = torrent::download::Download();
+
+  added.download = downloads()->add_session(std::move(reloaded), 0);
+  CPPUNIT_ASSERT_EQUAL(from_hex(hash_v2.substr(0, 40)), added.download.info()->hash().str());
+}
+
+void
+test_torrent::test_v2_magnet_metadata_hash() {
+  char root_dir[] = "/tmp/libtorrent_v2_magnet_XXXXXX";
+  CPPUNIT_ASSERT(::mkdtemp(root_dir) != nullptr);
+
+  // The metadata is 20000 times the letter 'm', so it has more than one block.
+  const std::string hash = "EE32DBB3A9F2CFB978D5ADFA356ADD04179725F4F1935B24788E3533003CD126";
+  const std::string path = std::string(root_dir) + "/" + hash.substr(0, 40) + ".meta";
+
+  auto cleanup = torrent::utils::scope_guard([&] {
+      std::remove(path.c_str());
+      ::rmdir(root_dir);
+    });
+
+  for (bool matches : {true, false}) {
+    std::ofstream(path) << std::string(19999, 'm') << (matches ? 'm' : 'x');
+
+    scoped_download added{downloads()->add_new(create_magnet("magnet:?xt=urn:btmh:1220" + hash), 0)};
+    auto& download = added.download;
+    bool  is_checked{};
+
+    download.ptr()->data()->slot_initial_hash() = [&] { is_checked = true; };
+    download.file_list()->set_root_dir(root_dir);
+    download.open();
+    download.ptr()->main()->set_metadata_size(20000);
+    download.hash_check(false);
+
+    CPPUNIT_ASSERT(wait_for_true([&] {
+        TestMainThread::process_main_events();
+        return is_checked;
+      }));
+
     CPPUNIT_ASSERT_EQUAL(matches, download.file_list()->is_done());
   }
 }

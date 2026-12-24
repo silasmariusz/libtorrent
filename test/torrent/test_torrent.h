@@ -36,6 +36,8 @@ class test_torrent : public test_fixture {
   CPPUNIT_TEST(test_v2_download_files);
   CPPUNIT_TEST(test_v2_download_invalid);
   CPPUNIT_TEST(test_v2_download_initial_hash_results);
+  CPPUNIT_TEST(test_v2_magnet);
+  CPPUNIT_TEST(test_v2_magnet_metadata_hash);
   CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -76,4 +78,6 @@ public:
   void test_v2_download_files();
   void test_v2_download_invalid();
   void test_v2_download_initial_hash_results();
+  void test_v2_magnet();
+  void test_v2_magnet_metadata_hash();
 };
