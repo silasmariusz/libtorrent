@@ -375,6 +375,7 @@ private:
 
   // Leaves the connection to libutp, which sends what is still to be sent.
   void                close_socket();
+  void                leave_unacknowledged();
   void                release_acknowledged();
 
   // The last streams may be closed after the manager is gone.
@@ -490,7 +491,16 @@ UtpStream::send(const void* buffer, size_t length, const std::shared_ptr<const v
 
   while (sent != length) {
     // libutp asks for the bytes while it takes them, so they have to be in the queue before.
-    auto offered  = m_send_queue.append(data + sent, length - sent, owner);
+    auto offered = m_send_queue.append(data + sent, length - sent, owner);
+
+    if (offered == 0) {
+      if (sent != 0)
+        break;
+
+      errno = EFAULT;
+      return -1;
+    }
+
     auto taken = static_cast<size_t>(std::max<ssize_t>(utp_write_ref(m_socket, offered), 0));
 
     sent += taken;
@@ -517,6 +527,21 @@ UtpStream::close() {
   delete this;
 }
 
+// libutp still sends what the peer has not acknowledged, but the owner of the bytes does not wait for that.
+void
+UtpStream::leave_unacknowledged() {
+  std::vector<uint8_t> bytes;
+
+  // Without them libutp has nothing to send again, and ends the connection after a while.
+  if (!m_send_queue.copy(bytes))
+    return;
+
+  utp_iovec unacknowledged{ bytes.data(), bytes.size() };
+
+  if (utp_write_ref_copy(m_socket, &unacknowledged, 1) == -1)
+    throw internal_error("UtpStream::leave_unacknowledged() the send queue and libutp do not hold the same bytes.");
+}
+
 void
 UtpStream::close_socket() {
   log_statistics();
@@ -524,18 +549,8 @@ UtpStream::close_socket() {
   if (m_sending_socket != nullptr)
     m_sending_socket->forget(this);
 
-  // libutp still sends what the peer has not acknowledged, but the owner of the bytes does not wait for that.
   release_acknowledged();
-
-  std::vector<iovec> parts;
-  m_send_queue.find(m_send_queue.begin_offset(), m_send_queue.end_offset() - m_send_queue.begin_offset(), parts);
-
-  std::vector<utp_iovec> unacknowledged;
-  for (const auto& part : parts)
-    unacknowledged.push_back(utp_iovec{ part.iov_base, part.iov_len });
-
-  if (utp_write_ref_copy(m_socket, unacknowledged.data(), unacknowledged.size()) == -1)
-    throw internal_error("UtpStream::close_socket() the send queue and libutp do not hold the same bytes.");
+  leave_unacknowledged();
 
   m_send_queue.clear();
 
@@ -1729,8 +1744,13 @@ UtpManager::Internal::on_sendto(utp_callback_arguments* args) {
 
   UtpPayload payload;
 
-  if (args->flags & UTP_UDP_BY_REFERENCE)
+  if (args->flags & UTP_UDP_BY_REFERENCE) {
     payload = UtpPayload{ stream_of(args), args->ref_offset, args->ref_len };
+
+    // Closed, and its bytes could not be read any more.
+    if (payload.stream == nullptr)
+      return 0;
+  }
 
   // UTP_UDP_FRAGMENT asks for what the sockets do by default.
   socket->push(args->buf, args->len, args->address, args->flags & UTP_UDP_DONTFRAG, payload);

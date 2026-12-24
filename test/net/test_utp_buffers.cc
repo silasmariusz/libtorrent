@@ -125,6 +125,39 @@ test_utp_buffers::test_read_into_a_full_disk() {
   munmap(memory, 2 * page_size);
 }
 
+// The file of the bytes was truncated after it was mapped.
+void
+test_utp_buffers::test_send_from_a_truncated_file() {
+  const size_t page_size = sysconf(_SC_PAGESIZE);
+  auto*        file      = std::tmpfile();
+
+  CPPUNIT_ASSERT(file != nullptr);
+  CPPUNIT_ASSERT_EQUAL(0, ftruncate(fileno(file), page_size));
+
+  auto* memory = static_cast<uint8_t*>(mmap(nullptr, page_size, PROT_READ, MAP_SHARED, fileno(file), 0));
+  auto  owner  = std::make_shared<int>();
+
+  CPPUNIT_ASSERT(memory != MAP_FAILED);
+
+  UtpBlockPool         pool;
+  UtpSendQueue         queue(&pool);
+  std::vector<uint8_t> bytes;
+
+  CPPUNIT_ASSERT_EQUAL(size_t{100}, queue.append(memory, 100, owner));
+  CPPUNIT_ASSERT_EQUAL(size_t{3000}, queue.append(memory + 100, 3000, owner));
+  CPPUNIT_ASSERT(queue.copy(bytes));
+  CPPUNIT_ASSERT_EQUAL(size_t{3100}, bytes.size());
+
+  CPPUNIT_ASSERT_EQUAL(0, ftruncate(fileno(file), 0));
+
+  CPPUNIT_ASSERT_EQUAL(size_t{}, queue.append(memory, 100, owner));
+  CPPUNIT_ASSERT_EQUAL(uint64_t{3100}, queue.end_offset());
+  CPPUNIT_ASSERT(!queue.copy(bytes));
+
+  std::fclose(file);
+  munmap(memory, page_size);
+}
+
 void
 test_utp_buffers::test_shared_bytes_stay_in_place() {
   std::mt19937 random(1);

@@ -172,7 +172,9 @@ Chunk::to_buffer(void* buffer, uint32_t position, uint32_t length) {
 
   do {
     data = itr.data();
-    std::memcpy(buffer, data.first, data.second);
+
+    if (!copy_mapped_memory(buffer, data.first, data.second))
+      throw storage_error("failed to read chunk, the file was truncated or the disk has an error");
 
     buffer = static_cast<char*>(buffer) + data.second;
   } while (itr.next());
@@ -196,7 +198,7 @@ Chunk::from_buffer(const void* buffer, uint32_t position, uint32_t length) {
   do {
     data = itr.data();
 
-    if (!copy_to_mapped_memory(data.first, buffer, data.second))
+    if (!copy_mapped_memory(data.first, buffer, data.second))
       throw storage_error("failed to write chunk, the file was truncated or the disk is full");
 
     buffer = static_cast<const char*>(buffer) + data.second;

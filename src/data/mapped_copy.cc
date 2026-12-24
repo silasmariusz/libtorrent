@@ -59,7 +59,7 @@ private:
 namespace torrent {
 
 bool
-copy_to_mapped_memory(void* output, const void* input, size_t length) {
+copy_mapped_memory(void* output, const void* input, size_t length) {
   bus_handler_guard guard;
 
   if (sigsetjmp(jmp_disk_full, 1) != 0)

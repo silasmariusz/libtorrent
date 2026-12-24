@@ -87,7 +87,7 @@ UtpReceiveQueue::read(void* buffer, size_t length) {
   while (copied != length && m_first != nullptr) {
     auto size = std::min<size_t>(length - copied, m_first->end - m_first->begin);
 
-    if (!copy_to_mapped_memory(output + copied, m_first->data + m_first->begin, size))
+    if (!copy_mapped_memory(output + copied, m_first->data + m_first->begin, size))
       break;
 
     copied         += size;
@@ -143,7 +143,12 @@ UtpSendQueue::append(const uint8_t* data, size_t length, const owner_type& owner
   auto  size   = std::min<size_t>(length, UtpBlock::size - m_last->end);
   auto* output = m_last->data + m_last->end;
 
-  std::memcpy(output, data, size);
+  // What has an owner is torrent data, most often in a mapped file.
+  if (owner == nullptr)
+    std::memcpy(output, data, size);
+  else if (!copy_mapped_memory(output, data, size))
+    return 0;
+
   add_part(output, size, nullptr);
 
   m_last->end += size;
@@ -222,6 +227,17 @@ UtpSendQueue::find(uint64_t offset, size_t length, std::vector<iovec>& parts) co
     offset += size;
     length -= size;
   }
+}
+
+bool
+UtpSendQueue::copy(std::vector<uint8_t>& bytes) const {
+  bytes.resize(m_end_offset - begin_offset());
+
+  for (const auto& part : m_parts)
+    if (!copy_mapped_memory(bytes.data() + (part.offset - begin_offset()), part.data, part.length))
+      return false;
+
+  return true;
 }
 
 } // namespace torrent::net

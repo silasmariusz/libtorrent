@@ -85,7 +85,8 @@ public:
   uint64_t            begin_offset() const;
   uint64_t            end_offset() const;
 
-  // Returns how many bytes were added, which may be less than 'length'. Without an owner they are copied.
+  // Returns how many bytes were added, which may be less than 'length', and is 0 when the file they are in cannot be read.
+  // Without an owner they are copied.
   size_t              append(const uint8_t* data, size_t length, const owner_type& owner);
 
   // Takes back the last bytes of the latest append().
@@ -96,6 +97,9 @@ public:
 
   // Adds the parts that make up the given range.
   void                find(uint64_t offset, size_t length, std::vector<iovec>& parts) const;
+
+  // Copies everything. Returns false when a file that holds some of it cannot be read.
+  bool                copy(std::vector<uint8_t>& bytes) const;
 
 private:
   UtpSendQueue(const UtpSendQueue&) = delete;
