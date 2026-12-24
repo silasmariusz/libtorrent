@@ -7,6 +7,7 @@
 #ifndef LIBTORRENT_PROTOCOL_HOLEPUNCH_MESSAGE_H
 #define LIBTORRENT_PROTOCOL_HOLEPUNCH_MESSAGE_H
 
+#include <chrono>
 #include <cinttypes>
 #include <optional>
 #include <string>
@@ -47,6 +48,26 @@ struct HolepunchMessage {
 };
 
 const char* holepunch_strerror(uint32_t error_code);
+
+// How many messages one peer may send to another. A message makes the receiver dial an address or write to another peer,
+// so a peer sends a few of them at once and one more every few seconds.
+class HolepunchLimit {
+public:
+  using time_type = std::chrono::microseconds;
+
+  static constexpr time_type interval = std::chrono::seconds(3);
+
+  explicit HolepunchLimit(int max_burst) : m_max_burst(max_burst) {}
+
+  // False when the message is one too many.
+  bool                take(time_type now);
+
+private:
+  int                 m_max_burst;
+
+  // When the next message is due. One that is overdue leaves room for a few at once.
+  time_type           m_due{};
+};
 
 } // namespace torrent::protocol
 

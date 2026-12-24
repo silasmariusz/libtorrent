@@ -32,6 +32,7 @@ namespace download { struct DownloadContext; }
 class ThrottleList;
 class InitialSeeding;
 class StallWatch;
+namespace download { class HolePunch; }
 namespace download { class PeerExchange; }
 
 class DownloadProtocol {
@@ -79,6 +80,7 @@ public:
   FileList*           file_list()                                { return &m_file_list; }
   PeerList*           peer_list()                                { return &m_peer_list; }
   auto*               peer_exchange();
+  auto*               hole_punch();
 
   ThrottleList*       upload_throttle()                          { return m_upload_throttle; }
   void                set_upload_throttle(ThrottleList* t)       { m_upload_throttle = t; }
@@ -148,6 +150,7 @@ private:
   PeerList            m_peer_list;
 
   std::unique_ptr<download::PeerExchange> m_peer_exchange;
+  std::unique_ptr<download::HolePunch>    m_hole_punch;
 
   ThrottleList*       m_upload_throttle{};
   ThrottleList*       m_download_throttle{};
@@ -167,6 +170,7 @@ inline ChunkStatistics*        DownloadProtocol::chunk_statistics() { return m_c
 inline ConnectionList*         DownloadProtocol::connection_list()  { return m_connection_list.get(); }
 inline int                     DownloadProtocol::connection_type() const { return m_connection_type; }
 inline auto*                   DownloadProtocol::peer_exchange()    { return m_peer_exchange.get(); }
+inline auto*                   DownloadProtocol::hole_punch()       { return m_hole_punch.get(); }
 
 } // namespace torrent
 

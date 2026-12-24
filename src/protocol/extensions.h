@@ -10,6 +10,7 @@
 
 #include "net/address_list.h"
 #include "net/data_buffer.h"
+#include "protocol/holepunch_message.h"
 
 namespace torrent {
 
@@ -19,6 +20,7 @@ public:
     HANDSHAKE = 0,
     UT_PEX,
     UT_METADATA,
+    UT_HOLEPUNCH,
 
     FIRST_INVALID, // first invalid message ID
 
@@ -26,8 +28,9 @@ public:
   };
 
   // The flags of "added.f" in ut_pex.
-  static constexpr uint8_t pex_flag_seed = 0x02;
-  static constexpr uint8_t pex_flag_utp  = 0x04;
+  static constexpr uint8_t pex_flag_seed      = 0x02;
+  static constexpr uint8_t pex_flag_utp       = 0x04;
+  static constexpr uint8_t pex_flag_holepunch = 0x08;
 
   struct PEXPeer {
     SocketAddressCompact address;
@@ -55,6 +58,14 @@ public:
 
   // Maximum number of upload requests accepted from one peer.
   static constexpr size_t max_request_queue_size = 2048;
+
+  // How many ut_holepunch messages may wait to be written.
+  static constexpr size_t max_holepunch_queue_size = 128;
+
+  // How many of them may follow each other at once. Messages sent a while apart may arrive closer together, so more of
+  // them are taken than are sent.
+  static constexpr int max_holepunch_burst_sent     = 10;
+  static constexpr int max_holepunch_burst_received = 20;
 
   // Default request queue size for a peer that does not send "reqq" in the handshake.
   static constexpr uint32_t default_peer_request_queue_size = 500;
@@ -126,10 +137,16 @@ public:
   DataBuffer          pending_message_data()           { return m_pending.release(); }
   void                clear_pending_message()          { if (m_pending.empty()) m_pendingType = HANDSHAKE; }
 
+  // False when the peer does not take ut_holepunch messages, or has yet to read too many of them.
+  bool                push_holepunch(const protocol::HolepunchMessage& message);
+  bool                has_holepunch() const            { return !m_holepunch_queue.empty(); }
+  DataBuffer          pop_holepunch();
+
 private:
   bool                parse_handshake();
   bool                parse_ut_pex();
   bool                parse_ut_metadata();
+  bool                parse_ut_holepunch();
 
   [[gnu::format(printf, 2, 3)]]
   static DataBuffer   build_bencode(size_t maxLength, const char* format, ...);
@@ -156,10 +173,16 @@ private:
 
   MessageType         m_pendingType{HANDSHAKE};
   DataBuffer          m_pending;
+
+  // An error is an answer, so it does not count.
+  protocol::HolepunchLimit                m_holepunch_received{max_holepunch_burst_received};
+  protocol::HolepunchLimit                m_holepunch_sent{max_holepunch_burst_sent};
+  std::vector<protocol::HolepunchMessage> m_holepunch_queue;
 };
 
 enum ext_handshake_keys {
   key_e,
+  key_m_utHolepunch,
   key_m_utMetadata,
   key_m_utPex,
   key_metadataSize,
@@ -171,6 +194,7 @@ enum ext_handshake_keys {
 
 enum ext_pex_keys {
   key_pex_added,
+  key_pex_added_flags,
   key_pex_added6,
   key_pex_LAST
 };

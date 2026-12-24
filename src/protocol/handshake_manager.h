@@ -39,6 +39,10 @@ public:
   // know the address or has a connection to it.
   bool                add_outgoing_utp(const sockaddr* sa, DownloadProtocol* info);
 
+  // Dials over uTP a peer that dials us at the same moment. A direct connection to it that has had no answer yet is given
+  // up. False when there is one that has, or nothing can be dialled.
+  bool                add_hole_punch(const sockaddr* sa, DownloadProtocol* info);
+
   slot_download&      slot_download_id()         { return m_slot_download_id; }
   slot_download&      slot_download_obfuscated() { return m_slot_download_obfuscated; }
 
@@ -57,11 +61,13 @@ private:
   HandshakeManager& operator=(const HandshakeManager&) = delete;
 
   enum class transport {
-    any,            // The one that suits the peer, and the other one if that fails.
+    any,                  // The one that suits the peer, and the other one if that fails.
     tcp_only,
     tcp_then_utp,
     utp_only,
-    utp_again,      // The peer refused the first request over uTP.
+    utp_again,            // The peer refused the first request over uTP.
+    hole_punch,           // Over uTP, and the peer dials us too.
+    hole_punch_then_tcp,  // The same, in place of a dial that had TCP left to try.
   };
 
   void                create_outgoing(const sockaddr* sa, DownloadProtocol* info, const EncryptionPolicy& policy, transport allowed);

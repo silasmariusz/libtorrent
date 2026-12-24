@@ -19,6 +19,10 @@ bool sin6_is_any(const sockaddr_in6* sa) LIBTORRENT_EXPORT;
 bool sa_is_broadcast(const sockaddr* sa) LIBTORRENT_EXPORT;
 bool sin_is_broadcast(const sockaddr_in* sa) LIBTORRENT_EXPORT;
 
+bool sa_is_multicast(const sockaddr* sa) LIBTORRENT_EXPORT;
+bool sin_is_multicast(const sockaddr_in* sa) LIBTORRENT_EXPORT;
+bool sin6_is_multicast(const sockaddr_in6* sa) LIBTORRENT_EXPORT;
+
 // An address that means another host in every local network, or behind every router of a provider.
 bool sa_is_private(const sockaddr* sa) LIBTORRENT_EXPORT;
 bool sin_is_private(const sockaddr_in* sa) LIBTORRENT_EXPORT;

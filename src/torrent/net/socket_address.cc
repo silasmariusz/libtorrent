@@ -122,6 +122,31 @@ sin_is_broadcast(const sockaddr_in* sa) {
 }
 
 bool
+sa_is_multicast(const sockaddr* sa) {
+  switch (sa->sa_family) {
+  case AF_INET:
+    return sin_is_multicast(reinterpret_cast<const sockaddr_in*>(sa));
+  case AF_INET6:
+    if (sa_is_v4mapped(sa))
+      return sin_is_multicast(reinterpret_cast<const sockaddr_in*>(sa_from_v4mapped(sa).get()));
+
+    return sin6_is_multicast(reinterpret_cast<const sockaddr_in6*>(sa));
+  default:
+    return false;
+  }
+}
+
+bool
+sin_is_multicast(const sockaddr_in* sa) {
+  return IN_MULTICAST(ntohl(sa->sin_addr.s_addr));
+}
+
+bool
+sin6_is_multicast(const sockaddr_in6* sa) {
+  return IN6_IS_ADDR_MULTICAST(&sa->sin6_addr);
+}
+
+bool
 sa_is_private(const sockaddr* sa) {
   switch (sa->sa_family) {
   case AF_INET:

@@ -119,6 +119,15 @@ test_socket_address::test_sa_is_loopback() {
 }
 
 void
+test_socket_address::test_sa_is_multicast() {
+  for (auto address : { "224.0.0.1", "239.255.255.255", "::ffff:224.0.0.1", "ff02::1", "ff0e::1" })
+    CPPUNIT_ASSERT_MESSAGE(address, torrent::sa_is_multicast(wrap_ai_get_first_sa(address).get()));
+
+  for (auto address : { "223.255.255.255", "240.0.0.1", "1.2.3.4", "::ffff:1.2.3.4", "fe80::1", "2001:4860:4860::8888" })
+    CPPUNIT_ASSERT_MESSAGE(address, !torrent::sa_is_multicast(wrap_ai_get_first_sa(address).get()));
+}
+
+void
 test_socket_address::test_sa_is_private() {
   for (auto* address : {"10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "100.64.0.1",
                         "100.127.255.254", "::ffff:192.168.0.1", "fc00::1", "fdff::1"})

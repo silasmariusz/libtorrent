@@ -8,6 +8,7 @@
 
 #include "manager.h"
 #include "download/download_protocol.h"
+#include "download/hole_punch.h"
 #include "net/throttle_list.h"
 #include "net/virtual_socket.h"
 #include "protocol/encryption_policy.h"
@@ -1310,6 +1311,9 @@ Handshake::write_extension_handshake() {
   // PEX may be disabled but still active if disabled since last download tick.
   if (info->is_pex_enabled() && info->is_pex_active() && info->size_pex() < info->max_size_pex())
     m_extensions->set_local_enabled(ProtocolExtension::UT_PEX);
+
+  if (m_download->hole_punch()->is_enabled())
+    m_extensions->set_local_enabled(ProtocolExtension::UT_HOLEPUNCH);
 
   DataBuffer message = m_extensions->generate_handshake_message();
 

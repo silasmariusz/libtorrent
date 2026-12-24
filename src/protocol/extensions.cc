@@ -9,6 +9,7 @@
 #include "manager.h"
 #include "download/download_protocol.h"
 #include "download/download_core.h"
+#include "download/hole_punch.h"
 #include "protocol/encryption_policy.h"
 #include "protocol/peer_connection_base.h"
 #include "torrent/download_info.h"
@@ -24,19 +25,21 @@ namespace torrent {
 
 template <>
 const ExtHandshakeMessage::key_list_type ExtHandshakeMessage::keys = {
-  { key_e,            "e" },
-  { key_m_utMetadata, "m::ut_metadata" },
-  { key_m_utPex,      "m::ut_pex" },
-  { key_metadataSize, "metadata_size" },
-  { key_p,            "p" },
-  { key_reqq,         "reqq" },
-  { key_v,            "v" },
+  { key_e,             "e" },
+  { key_m_utHolepunch, "m::ut_holepunch" },
+  { key_m_utMetadata,  "m::ut_metadata" },
+  { key_m_utPex,       "m::ut_pex" },
+  { key_metadataSize,  "metadata_size" },
+  { key_p,             "p" },
+  { key_reqq,          "reqq" },
+  { key_v,             "v" },
 };
 
 template <>
 const ExtPEXMessage::key_list_type ExtPEXMessage::keys = {
-  { key_pex_added,    "added*S" },
-  { key_pex_added6,   "added6*S" },
+  { key_pex_added,       "added*S" },
+  { key_pex_added_flags, "added.f*S" },
+  { key_pex_added6,      "added6*S" },
 };
 
 // DEBUG: Add type info.
@@ -55,7 +58,8 @@ struct message_type {
 const message_type message_keys[] = {
   { "HANDSHAKE", key_handshake_LAST },
   { "ut_pex", key_m_utPex },
-  { "metadata_size", key_m_utMetadata }
+  { "metadata_size", key_m_utMetadata },
+  { "ut_holepunch", key_m_utHolepunch }
 };
 
 ProtocolExtension::~ProtocolExtension() {
@@ -135,6 +139,9 @@ ProtocolExtension::generate_handshake_message() {
 
   message[key_m_utPex] = is_local_enabled(UT_PEX) ? UT_PEX : 0;
   message[key_m_utMetadata] = UT_METADATA;
+
+  if (is_local_enabled(UT_HOLEPUNCH))
+    message[key_m_utHolepunch] = UT_HOLEPUNCH;
 
   char buffer[1024];
   object_buffer_t result = static_map_write_bencode_c(object_write_to_buffer,
@@ -248,6 +255,7 @@ ProtocolExtension::read_done(bool keep_unprocessed) {
     case HANDSHAKE: result = parse_handshake(); break;
     case UT_PEX:    result = parse_ut_pex(); break;
     case UT_METADATA: result = parse_ut_metadata(); break;
+    case UT_HOLEPUNCH: result = parse_ut_holepunch(); break;
     default:
       throw internal_error("ProtocolExtension::read_done called with invalid extension type.");
     }
@@ -349,7 +357,51 @@ ProtocolExtension::parse_ut_pex() {
   if (message[key_pex_added6].is_raw_string())
     m_download->peer_list()->insert_pex_list6(message[key_pex_added6].as_raw_string());
 
+  if (m_connection != nullptr && message[key_pex_added].is_raw_string() && message[key_pex_added_flags].is_raw_string())
+    m_download->hole_punch()->receive_pex(m_peerInfo, message[key_pex_added].as_raw_string(), message[key_pex_added_flags].as_raw_string());
+
   return true;
+}
+
+bool
+ProtocolExtension::parse_ut_holepunch() {
+  if (m_connection == nullptr)
+    return true;
+
+  auto message = protocol::HolepunchMessage::parse(m_read, m_readPos - m_read);
+
+  if (!message)
+    return true;
+
+  if (message->type != protocol::HolepunchMessage::error && !m_holepunch_received.take(this_thread::cached_time()))
+    return true;
+
+  m_download->hole_punch()->receive_message(m_connection, *message);
+  return true;
+}
+
+bool
+ProtocolExtension::push_holepunch(const protocol::HolepunchMessage& message) {
+  if (is_default() || id(UT_HOLEPUNCH) == 0 || m_holepunch_queue.size() >= max_holepunch_queue_size)
+    return false;
+
+  // The peer ignores what is over the limit, so the caller has to know.
+  if (message.type != protocol::HolepunchMessage::error && !m_holepunch_sent.take(this_thread::cached_time()))
+    return false;
+
+  m_holepunch_queue.push_back(message);
+  return true;
+}
+
+DataBuffer
+ProtocolExtension::pop_holepunch() {
+  auto message = m_holepunch_queue.front().str();
+  auto buffer  = new char[message.size()];
+
+  m_holepunch_queue.erase(m_holepunch_queue.begin());
+
+  memcpy(buffer, message.data(), message.size());
+  return DataBuffer(buffer, buffer + message.size());
 }
 
 bool

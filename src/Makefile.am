@@ -84,6 +84,10 @@ libtorrent_other_la_SOURCES = \
 	download/download_core.h \
 	download/download_protocol.cc \
 	download/download_protocol.h \
+	download/hole_punch.cc \
+	download/hole_punch.h \
+	download/hole_punch_targets.cc \
+	download/hole_punch_targets.h \
 	download/peer_exchange.cc \
 	download/peer_exchange.h \
 	download/stall_watch.cc \
