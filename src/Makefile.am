@@ -134,6 +134,16 @@ libtorrent_other_la_SOURCES = \
 	net/udns/config.h \
 	net/udns/udns.h \
 	\
+	net/utp/libutp_inet_ntop.h \
+	net/utp/utp.h \
+	net/utp/utp_callbacks.h \
+	net/utp/utp_hash.h \
+	net/utp/utp_internal.h \
+	net/utp/utp_packedsockaddr.h \
+	net/utp/utp_templates.h \
+	net/utp/utp_types.h \
+	net/utp/utp_utils.h \
+	\
 	protocol/encryption_info.h \
 	protocol/encryption_policy.cc \
 	protocol/encryption_policy.h \
@@ -213,4 +223,11 @@ EXTRA_DIST= \
 	net/udns/udns_rr_naptr.c \
 	net/udns/udns_rr_ptr.c \
 	net/udns/udns_rr_srv.c \
-	net/udns/udns_rr_txt.c
+	net/udns/udns_rr_txt.c \
+	net/utp/LICENSE \
+	net/utp/utp_api.cpp \
+	net/utp/utp_callbacks.cpp \
+	net/utp/utp_hash.cpp \
+	net/utp/utp_internal.cpp \
+	net/utp/utp_packedsockaddr.cpp \
+	net/utp/utp_utils.cpp
