@@ -134,6 +134,9 @@ protected:
   void                down_chunk_release();
   void                up_chunk_release();
 
+  // Keeps the chunk in memory for a virtual socket that still reads it after the piece is written.
+  const std::shared_ptr<const void>& up_chunk_owner();
+
   bool                should_request();
   bool                try_request_pieces();
 
@@ -154,6 +157,7 @@ protected:
   uint32_t            m_extension_offset;
 
   std::unique_ptr<EncryptBuffer> m_encrypt_buffer;
+  std::shared_ptr<const void>    m_up_chunk_owner;
 
   EncryptionInfo      m_encryption;
   ProtocolExtension*  m_extensions{};

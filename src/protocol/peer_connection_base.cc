@@ -742,7 +742,7 @@ PeerConnectionBase::up_chunk() {
 
     do {
       data = itr.data();
-      data.second = write_stream_throws(data.first, data.second);
+      data.second = write_stream_throws(data.first, data.second, up_chunk_owner());
 
       bytesTransfered += data.second;
 
@@ -805,8 +805,26 @@ PeerConnectionBase::down_chunk_release() {
 
 void
 PeerConnectionBase::up_chunk_release() {
+  m_up_chunk_owner = nullptr;
+
   if (m_up.chunk.is_valid())
     m_download->chunk_list()->release(&m_up.chunk, ChunkList::release_default);
+}
+
+const std::shared_ptr<const void>&
+PeerConnectionBase::up_chunk_owner() {
+  if (m_up_chunk_owner != nullptr || !net::VirtualSocket::is_virtual(file_descriptor()))
+    return m_up_chunk_owner;
+
+  auto* chunk_list = m_download->chunk_list();
+  auto  handle     = chunk_list->get(m_up.chunk.index(), ChunkList::get_not_hashing);
+
+  // The socket lets go of it when it is closed at the latest, which cleanup() does before the chunk list is cleared.
+  m_up_chunk_owner = std::shared_ptr<const void>(handle.chunk(), [chunk_list, handle](const void*) mutable {
+      chunk_list->release(&handle, ChunkList::release_default);
+    });
+
+  return m_up_chunk_owner;
 }
 
 void
