@@ -2,7 +2,9 @@
 
 #include "test/protocol/test_extensions.h"
 
+#include <arpa/inet.h>
 #include <memory>
+#include <string>
 
 #include "download/download_context.h"
 #include "download/download_protocol.h"
@@ -134,6 +136,29 @@ TestExtensions::test_pex_context_ticks() {
   torrent::download::DownloadContext::dispatch(context.do_tick, uint32_t{8});
   CPPUNIT_ASSERT(!info->is_pex_active());
   info->unset_flags(torrent::DownloadInfo::flag_active);
+}
+
+void
+TestExtensions::test_pex_message_flags() {
+  using torrent::ProtocolExtension;
+  using torrent::SocketAddressCompact;
+
+  ProtocolExtension::PEXList added = {
+    {SocketAddressCompact(inet_addr("10.0.0.1"), htons(0x1ae1)), ProtocolExtension::pex_flag_utp},
+    {SocketAddressCompact(inet_addr("10.0.0.2"), htons(0x1ae2)), ProtocolExtension::pex_flag_seed | ProtocolExtension::pex_flag_utp},
+    {SocketAddressCompact(inet_addr("10.0.0.3"), htons(0x1ae3)), 0},
+  };
+  ProtocolExtension::PEXList removed = {{SocketAddressCompact(inet_addr("10.0.0.4"), htons(0x1ae4)), 0}};
+
+  auto message = ProtocolExtension::generate_ut_pex_message(added, removed);
+  std::string expected = "d5:added18:" + std::string("\x0a\0\0\1\x1a\xe1\x0a\0\0\2\x1a\xe2\x0a\0\0\3\x1a\xe3", 18) +
+    "7:added.f3:" + std::string("\4\6\0", 3) +
+    "7:dropped6:" + std::string("\x0a\0\0\4\x1a\xe4", 6) + "e";
+
+  CPPUNIT_ASSERT_EQUAL(expected, std::string(message.data(), message.length()));
+  message.clear();
+
+  CPPUNIT_ASSERT(ProtocolExtension::generate_ut_pex_message({}, {}).empty());
 }
 
 void
