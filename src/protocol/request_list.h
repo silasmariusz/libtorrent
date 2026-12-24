@@ -39,6 +39,10 @@ public:
   void                 choked();
   void                 unchoked();
 
+  // The peer won't send this piece, so it can be requested from another peer at once. Returns false
+  // if it wasn't requested from this one.
+  bool                 rejected(const Piece& piece);
+
   void                 clear();
 
   // The returned transfer must still be valid.

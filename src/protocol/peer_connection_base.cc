@@ -818,9 +818,11 @@ PeerConnectionBase::read_request_piece(const Piece& p) {
       p.length() > (1 << 17)) {
     LT_LOG_PIECE_EVENTS("(up)   request_ignored  %" PRIu32 " %" PRIu32 " %" PRIu32,
                         p.index(), p.offset(), p.length());
+    reject_request(p);
     return;
   }
 
+  // A repeated request gets the answer of the first one.
   if (!upload_queue->insert_back(p)) {
     LT_LOG_PIECE_EVENTS("(up)   request_ignored  %" PRIu32 " %" PRIu32 " %" PRIu32,
                         p.index(), p.offset(), p.length());
@@ -838,9 +840,111 @@ PeerConnectionBase::read_cancel_piece(const Piece& p) {
   if (m_peer_chunks.upload_queue()->erase(p)) {
     LT_LOG_PIECE_EVENTS("(up)   cancel_requested %" PRIu32 " %" PRIu32 " %" PRIu32,
                         p.index(), p.offset(), p.length());
+    reject_request(p);
   } else {
     LT_LOG_PIECE_EVENTS("(up)   cancel_ignored   %" PRIu32 " %" PRIu32 " %" PRIu32,
                         p.index(), p.offset(), p.length());
+  }
+}
+
+bool
+PeerConnectionBase::read_fast_message(ProtocolBase::Protocol command) {
+  if (!m_peerInfo->supports_fast())
+    throw communication_error("Received a fast extension message from a peer that doesn't support it.");
+
+  switch (command) {
+  case ProtocolBase::HAVE_NONE:
+    // A peer that got the metadata of a magnet link while connected sends this late.
+    if (!m_peer_chunks.bitfield()->is_all_unset())
+      throw communication_error("Received HAVE_NONE from a peer that has pieces.");
+
+    return true;
+
+  case ProtocolBase::SUGGEST_PIECE:
+    // The chunk selector already picks the pieces the swarm needs the most.
+    if (!m_down.protocol->can_read_suggest_piece_body())
+      return false;
+
+    m_down.protocol->buffer()->read_32();
+    return true;
+
+  case ProtocolBase::ALLOWED_FAST:
+    if (!m_down.protocol->can_read_allowed_fast_body())
+      return false;
+
+    m_down.protocol->buffer()->read_32();
+    return true;
+
+  case ProtocolBase::REJECT_REQUEST:
+    if (!m_down.protocol->can_read_reject_request_body())
+      return false;
+
+    read_rejected_request(m_down.protocol->read_request());
+    return true;
+
+  default:
+    throw communication_error("Received a fast extension message out of order.");
+  }
+}
+
+// The block is free for the other peers from here on. This peer isn't asked for more until its next
+// piece or keepalive tick, as an immediate request could be for the piece it just rejected.
+void
+PeerConnectionBase::read_rejected_request(const Piece& piece) {
+  if (!request_list()->rejected(piece)) {
+    LT_LOG_PIECE_EVENTS("(down) reject_ignored %" PRIu32 " %" PRIu32 " %" PRIu32,
+                        piece.index(), piece.offset(), piece.length());
+    return;
+  }
+
+  LT_LOG_PIECE_EVENTS("(down) rejected %" PRIu32 " %" PRIu32 " %" PRIu32,
+                      piece.index(), piece.offset(), piece.length());
+
+  if (!request_list()->queued_empty())
+    return;
+
+  down_chunk_release();
+
+  if (!m_down.is_local_unchoked())
+    m_down.protocol->throttle()->erase(m_peer_chunks.download_throttle());
+}
+
+void
+PeerConnectionBase::reject_request(const Piece& piece) {
+  if (!m_peerInfo->supports_fast())
+    return;
+
+  // A full upload queue and as many requests that crossed the choke are the most a well-behaved peer has.
+  if (m_peer_chunks.reject_queue()->size() >= 2 * ProtocolExtension::max_request_queue_size)
+    throw communication_error("Peer keeps sending requests without reading the rejects.");
+
+  m_peer_chunks.reject_queue()->push_back(piece);
+  write_insert_poll_safe();
+}
+
+void
+PeerConnectionBase::reject_upload_queue() {
+  auto* upload_queue = m_peer_chunks.upload_queue();
+
+  if (m_peerInfo->supports_fast())
+    m_peer_chunks.reject_queue()->insert(m_peer_chunks.reject_queue()->end(), upload_queue->begin(), upload_queue->end());
+
+  upload_queue->clear();
+}
+
+void
+PeerConnectionBase::write_rejected_requests() {
+  auto* reject_queue = m_peer_chunks.reject_queue();
+
+  while (!reject_queue->empty() && m_up.protocol->can_write_reject_request()) {
+    auto& piece = reject_queue->front();
+
+    m_up.protocol->write_reject_request(piece);
+
+    LT_LOG_PIECE_EVENTS("(up)   rejected         %" PRIu32 " %" PRIu32 " %" PRIu32,
+                        piece.index(), piece.offset(), piece.length());
+
+    reject_queue->pop_front();
   }
 }
 
