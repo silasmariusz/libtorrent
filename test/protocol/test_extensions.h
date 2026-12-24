@@ -12,6 +12,9 @@ class TestExtensions : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_pending_extension_priority);
   CPPUNIT_TEST(test_pending_extension_fallback);
   CPPUNIT_TEST(test_pending_extension_pex_off);
+  CPPUNIT_TEST(test_holepunch_handshake);
+  CPPUNIT_TEST(test_holepunch_goes_first);
+  CPPUNIT_TEST(test_holepunch_queue_is_limited);
 
   CPPUNIT_TEST_SUITE_END();
 
@@ -25,4 +28,7 @@ public:
   void test_pending_extension_priority();
   void test_pending_extension_fallback();
   void test_pending_extension_pex_off();
+  void test_holepunch_handshake();
+  void test_holepunch_goes_first();
+  void test_holepunch_queue_is_limited();
 };

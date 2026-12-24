@@ -95,6 +95,9 @@ Manager::initialize_download(std::shared_ptr<download::DownloadCore> download) {
   d->context()->do_start_handshake = [this](const sockaddr* sa, DownloadProtocol* download) {
       return m_handshake_manager->add_outgoing(sa, download);
     };
+  d->context()->do_hole_punch = [this](const sockaddr* sa, DownloadProtocol* download) {
+      return m_handshake_manager->add_hole_punch(sa, download);
+    };
   d->context()->do_stop_handshakes = [this](DownloadProtocol* download) {
       return m_handshake_manager->erase_download(download);
     };

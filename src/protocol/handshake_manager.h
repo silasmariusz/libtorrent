@@ -39,6 +39,10 @@ public:
   // know the address or has a connection to it.
   bool                add_outgoing_utp(const sockaddr* sa, DownloadProtocol* info);
 
+  // Dials over uTP a peer that dials us at the same moment. A direct connection to it that has had no answer yet is given
+  // up. False when there is one that has, or nothing can be dialled.
+  bool                add_hole_punch(const sockaddr* sa, DownloadProtocol* info);
+
   slot_download&      slot_download_id()         { return m_slot_download_id; }
   slot_download&      slot_download_obfuscated() { return m_slot_download_obfuscated; }
 
@@ -62,6 +66,7 @@ private:
     tcp_then_utp,
     utp_only,
     utp_again,      // The peer refused the first request over uTP.
+    hole_punch,     // Over uTP, and the peer dials us too.
   };
 
   void                create_outgoing(const sockaddr* sa, DownloadProtocol* info, const EncryptionPolicy& policy, transport allowed);

@@ -126,6 +126,10 @@ public:
   bool                is_last_attempt() const       { return m_is_last_attempt; }
   void                set_last_attempt(bool is)     { m_is_last_attempt = is; }
 
+  // Both ends dial each other over uTP at this moment, see download::HolePunch.
+  bool                is_hole_punch() const         { return m_is_hole_punch; }
+  void                set_hole_punch(bool is)       { m_is_hole_punch = is; }
+
   // The peer answered the connection attempt with a refusal, as opposed to not at all.
   bool                is_refused() const            { return m_is_refused; }
 
@@ -228,6 +232,7 @@ protected:
   bool                m_incoming;
   bool                m_has_other_transport{};
   bool                m_is_last_attempt{};
+  bool                m_is_hole_punch{};
   bool                m_has_received{};
   bool                m_is_refused{};
 
