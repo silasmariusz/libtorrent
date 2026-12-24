@@ -246,6 +246,7 @@ private:
   void                report_error(const UnsentPacket& packet);
   void                add_parts(const Packet& packet, std::vector<iovec>& parts) const;
   void                clear_queue();
+  void                compact_queue();
   void                keep_unsent_messages(size_t first_message);
 
   socklen_t           address_length() const { return is_inet6() ? sizeof(sockaddr_in6) : sizeof(sockaddr_in); }
@@ -771,6 +772,33 @@ UtpSocket::clear_queue() {
   m_queued_bytes     = 0;
 }
 
+// The packets that went away no longer count, nor hold a place in the buffer.
+void
+UtpSocket::compact_queue() {
+  std::sort(m_packets.begin(), m_packets.end(), [](const auto& a, const auto& b) { return a.buffer_offset < b.buffer_offset; });
+
+  m_send_buffer_used = 0;
+  m_queued_bytes     = 0;
+
+  uint32_t part_count{};
+
+  for (auto& packet : m_packets) {
+    auto first = m_payload_parts.begin() + packet.first_part;
+
+    std::memmove(m_send_buffer.get() + m_send_buffer_used, m_send_buffer.get() + packet.buffer_offset, packet.buffer_length);
+    std::copy(first, first + packet.part_count, m_payload_parts.begin() + part_count);
+
+    packet.buffer_offset = m_send_buffer_used;
+    packet.first_part    = part_count;
+
+    m_send_buffer_used += packet.buffer_length;
+    m_queued_bytes     += packet.length;
+    part_count         += packet.part_count;
+  }
+
+  m_payload_parts.resize(part_count);
+}
+
 void
 UtpSocket::release_streams() {
   if (!m_packets.empty())
@@ -789,7 +817,9 @@ UtpSocket::forget(UtpStream* stream) {
   flush();
 
   // What the kernel does not take now is lost on the way, as far as the peer can tell.
-  std::erase_if(m_packets, [stream](auto& packet) { return packet.stream == stream; });
+  if (std::erase_if(m_packets, [stream](auto& packet) { return packet.stream == stream; }) != 0)
+    compact_queue();
+
   std::erase(m_streams, stream);
 
   stream->m_sending_socket = nullptr;
@@ -1146,6 +1176,8 @@ UtpSocket::keep_unsent_messages(size_t position) {
 
   m_packets = std::move(kept);
   m_blocked = true;
+
+  compact_queue();
 
   this_thread::poll()->insert_write(this);
 }
