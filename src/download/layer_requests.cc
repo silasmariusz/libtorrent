@@ -14,20 +14,34 @@ namespace torrent {
 namespace {
 
 bool
-is_valid(const HashRequest& request, const std::vector<Sha256Digest>& hashes) {
+is_valid(const HashRequest& request, const std::vector<Sha256Digest>& hashes, uint32_t size_chunks) {
   if (hashes.size() != LayerRequests::answer_size(request))
     return false;
 
+  // The root of a made up torrent can lead to other hashes than padding past the end of the file.
+  auto is_valid_node = [&](const Sha256Digest& node, uint32_t layer, uint64_t index) {
+      return (index << layer) < size_chunks || node == merkle_padding(request.base_layer + layer);
+    };
+
   MerkleRoot run(request.base_layer);
 
-  for (uint32_t i = 0; i < request.length; i++)
+  for (uint32_t i = 0; i < request.length; i++) {
+    if (!is_valid_node(hashes[i], 0, request.index + i))
+      return false;
+
     run.insert(hashes[i]);
+  }
 
-  auto     node  = run.root(merkle_height(request.length));
-  uint32_t index = request.index / request.length;
+  uint32_t layer = merkle_height(request.length);
+  uint32_t index = request.index >> layer;
+  auto     node  = run.root(layer);
 
-  for (auto itr = hashes.begin() + request.length; itr != hashes.end(); ++itr, index >>= 1)
+  for (auto itr = hashes.begin() + request.length; itr != hashes.end(); ++itr, layer++, index >>= 1) {
+    if (!is_valid_node(*itr, layer, index ^ 1))
+      return false;
+
     node = index & 1 ? merkle_parent(*itr, node) : merkle_parent(node, *itr);
+  }
 
   return node == request.root;
 }
@@ -90,7 +104,7 @@ LayerRequests::received(const HashRequest& request, const std::vector<Sha256Dige
   if (run == m_runs.end())
     return;
 
-  if (!is_valid(request, hashes)) {
+  if (!is_valid(request, hashes, m_piece_layers->files()[run->file_index].size_chunks)) {
     run->time_requested = {};
     throw communication_error("Received hashes that do not belong to the file.");
   }

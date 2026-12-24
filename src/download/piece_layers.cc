@@ -22,7 +22,7 @@ divide_up(uint64_t value, uint64_t divisor) {
 
 } // namespace
 
-void
+bool
 PieceLayers::insert(const Sha256Digest& root, uint32_t first_chunk, uint64_t size_bytes) {
   if (size_bytes == 0)
     throw internal_error("PieceLayers::insert() received an empty file.");
@@ -36,8 +36,17 @@ PieceLayers::insert(const Sha256Digest& root, uint32_t first_chunk, uint64_t siz
   if (file.size_chunks == 1)
     file.layers.push_back({root});
 
-  m_roots.emplace(root, m_files.size());
+  auto [itr, is_new] = m_roots.emplace(root, m_files.size());
+
+  if (!is_new) {
+    const auto& other = m_files[itr->second];
+
+    if (other.size_chunks != file.size_chunks || other.chunk_height != file.chunk_height)
+      return false;
+  }
+
   m_files.push_back(std::move(file));
+  return true;
 }
 
 bool

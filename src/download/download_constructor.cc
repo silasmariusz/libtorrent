@@ -446,8 +446,8 @@ DownloadConstructor::parse_info_v2(const Object& b, uint32_t chunk_size) {
   auto piece_layers = std::make_unique<PieceLayers>(chunk_size);
 
   for (size_t i = 0; i < entries.size(); i++) {
-    if (entries[i].length != 0)
-      piece_layers->insert(entries[i].pieces_root, file_list->at(i)->range_first(), entries[i].length);
+    if (entries[i].length != 0 && !piece_layers->insert(entries[i].pieces_root, file_list->at(i)->range_first(), entries[i].length))
+      throw input_error("Bad torrent file, files of different sizes have the same \"pieces root\".");
   }
 
   m_download->main()->set_piece_layers(std::move(piece_layers));
@@ -476,10 +476,8 @@ DownloadConstructor::parse_info_hybrid(const Object& b, uint32_t chunk_size) {
       return;
 
     if (entry->length != 0) {
-      if (file->offset() % chunk_size != 0)
+      if (file->offset() % chunk_size != 0 || !piece_layers->insert(entry->pieces_root, file->offset() / chunk_size, entry->length))
         return;
-
-      piece_layers->insert(entry->pieces_root, file->offset() / chunk_size, entry->length);
     }
 
     entry++;
