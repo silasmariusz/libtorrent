@@ -129,13 +129,14 @@ void
 HashChecker::check_chunk(ChunkHandle handle, bool hashing) {
   auto flags = ChunkList::get_blocking | (hashing ? ChunkList::get_hashing : ChunkList::get_not_hashing);
 
-  ChunkHandle new_handle = m_chunk_list->get(handle.index(), flags);
+  uint32_t    index      = handle.index();
+  ChunkHandle new_handle = m_chunk_list->get(index, flags);
   m_chunk_list->release(&handle, ChunkList::release_default);
 
   ChunkHash hash_type;
 
   if (m_piece_layers != nullptr)
-    hash_type = MerkleHash(m_piece_layers->chunk_height(handle.index()));
+    hash_type = MerkleHash(m_piece_layers->chunk_height(index));
   else if (m_sha256)
     hash_type = Sha256();
 
