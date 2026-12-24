@@ -32,6 +32,9 @@ class test_torrent : public test_fixture {
   CPPUNIT_TEST(test_resume_extra_tracker);
   CPPUNIT_TEST(test_resume_extra_tracker_unavailable);
   CPPUNIT_TEST(test_single_file_name_utf8);
+  CPPUNIT_TEST(test_v2_download_files);
+  CPPUNIT_TEST(test_v2_download_invalid);
+  CPPUNIT_TEST(test_v2_download_initial_hash_results);
   CPPUNIT_TEST_SUITE_END();
 
 public:
@@ -68,4 +71,7 @@ public:
   void test_resume_extra_tracker();
   void test_resume_extra_tracker_unavailable();
   void test_single_file_name_utf8();
+  void test_v2_download_files();
+  void test_v2_download_invalid();
+  void test_v2_download_initial_hash_results();
 };
