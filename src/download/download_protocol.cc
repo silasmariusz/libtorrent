@@ -8,8 +8,10 @@
 
 #include "manager.h"
 #include "data/chunk_list.h"
+#include "data/chunk_write_queue.h"
 #include "data/hash_queue.h"
 #include "data/hash_checker.h"
+#include "data/thread_disk.h"
 #include "download/available_list.h"
 #include "download/chunk_selector.h"
 #include "download/chunk_statistics.h"
@@ -200,6 +202,8 @@ DownloadProtocol::close() {
   // Don't close the tracker manager here else it will cause STOPPED
   // requests to be lost. TODO: Check that this is valid.
 //   m_trackerManager->close();
+
+  ThreadDisk::thread_disk()->chunk_write_queue()->remove(m_chunk_list.get());
 
   m_delegator.transfer_list()->clear();
 
