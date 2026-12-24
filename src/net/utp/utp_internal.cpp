@@ -78,6 +78,8 @@
 // in one window have 0 delay, window size will increase by this number.
 // Typically it's less. TCP increases one MSS per RTT, which is 1500
 #define MAX_CWND_INCREASE_BYTES_PER_RTT 3000
+// The LEDBAT delay target of a socket that has none set, in microseconds.
+#define DEFAULT_TARGET_DELAY 100000
 #define CUR_DELAY_SIZE 3
 // experiments suggest that a clock skew of 10 ms per 325 seconds
 // is not impossible. Reset delay_base every 13 minutes. The clock
@@ -108,6 +110,11 @@
 // if we receive 4 or more duplicate acks, we resend the packet
 // that hasn't been acked yet
 #define DUPLICATE_ACKS_BEFORE_RESEND 3
+// Sent at once after a filled hole, on any path: what Linux's TCP hands to a device in one piece.
+#define BURST_AFTER_HOLE_BYTES (64 * 1024)
+// On a short path the burst may be larger, while the queue it makes stays under this part of the
+// delay target: half the delay that ends slow start.
+#define BURST_AFTER_HOLE_TARGET_PART 16
 
 // An MTU probe can be lost for a reason other than its size. The search
 // lowers its ceiling only when this many probes in a row at one size are
@@ -1179,6 +1186,7 @@ struct UTPSocket {
 	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
 	bool slow_start_pause_over(int32 our_delay, int target) noexcept;
 	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, uint32 actual_delay, int64 min_rtt);
+	void limit_burst_after_hole() noexcept;
 	// returns the max number of bytes of payload the uTP
 	// connection is allowed to send
 	size_t get_packet_size() const { return mtu_floor - get_header_size(); }
@@ -3235,6 +3243,26 @@ bool UTPSocket::slow_start_pause_over(const int32 our_delay, const int target) n
 	return slow_start_pause_delay <= target / 8;
 }
 
+// A resent packet filled a hole, and the ACK covers all that arrived behind it. A selective ACK
+// reaches only SACK_MAX_BYTES, so that can be thousands of packets, and sending as many at once
+// overflows the queue of the path. As TCP does (RFC 6582, 3.2 and Linux's tcp_moderate_cwnd()),
+// send a small burst and return to the window by slow start. On a short path the burst is the whole
+// window.
+void UTPSocket::limit_burst_after_hole() noexcept
+{
+	const uint64 burst_us = (target_delay > 0 ? target_delay : DEFAULT_TARGET_DELAY) /
+		BURST_AFTER_HOLE_TARGET_PART;
+	const uint64 round_trip = std::max<uint64>(rtt_us, 1);
+	const size_t burst = std::max<size_t>(BURST_AFTER_HOLE_BYTES,
+		size_t(uint64(max_window) * std::min(burst_us, round_trip) / round_trip));
+	if (cur_window + burst >= max_window) return;
+	if (!slow_start) ssthresh = max_window;
+	max_window = cur_window + burst;
+	slow_start = true;
+	slow_start_paused = false;
+	slow_start_careful = false;
+}
+
 // Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
 // the clock drift penalty.
 int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credit, const uint32 actual_delay, const int64 min_rtt)
@@ -3255,7 +3283,7 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
 
 	// target is microseconds
 	int target = target_delay;
-	if (target <= 0) target = 100000;
+	if (target <= 0) target = DEFAULT_TARGET_DELAY;
 
 	// this is here to compensate for very large clock drift that affects
 	// the congestion controller into giving certain endpoints an unfair
@@ -3601,6 +3629,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 	// figure out how many bytes were acked
 	size_t acked_bytes = 0;
 	bool newly_acked = false;
+	bool filled_hole = false;
 
 	// the minimum rtt of all acks
 	// this is the upper limit on the delay we get back
@@ -3626,6 +3655,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				min_rtt = std::min<int64>(min_rtt, time - pkt->time_sent);
 			else
 				min_rtt = std::min<int64>(min_rtt, 50000);
+		} else {
+			filled_hole = true;
 		}
 	}
 
@@ -4103,6 +4134,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			conn->ctx->shared_window.on_delay((uint32)queue, acked_bytes, base_fell);
 		}
 	}
+
+	if (filled_hole)
+		conn->limit_burst_after_hole();
 
 	if (delay_sample_ms >= 0)
 		utp_call_on_delay_sample(conn->ctx, conn, delay_sample_ms);
