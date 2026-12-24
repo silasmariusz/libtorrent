@@ -24,7 +24,7 @@ namespace torrent::download {
 namespace {
 
 uint8_t
-pex_flags(const PeerConnectionBase* pcb) {
+pex_flags(PeerConnectionBase* pcb) {
   uint8_t flags = 0;
 
   if (pcb->is_seeder())
@@ -32,6 +32,9 @@ pex_flags(const PeerConnectionBase* pcb) {
 
   if (net::VirtualSocket::is_virtual(pcb->file_descriptor()))
     flags |= ProtocolExtension::pex_flag_utp;
+
+  if (!pcb->extensions()->is_default() && pcb->extensions()->id(ProtocolExtension::UT_HOLEPUNCH) != 0)
+    flags |= ProtocolExtension::pex_flag_holepunch;
 
   return flags;
 }
