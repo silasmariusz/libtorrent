@@ -67,10 +67,9 @@ constexpr auto     device_queue_wait       = 1ms;
 constexpr int      udp_send_buffer_size    = 4 << 20;
 constexpr int      udp_receive_buffer_size = 16 << 20;
 
-// What one stream may have on its way: its speed is at most this much per round trip. All streams share the receive
-// buffer of the socket, so more than the smallest is only for a kernel that granted a large one.
-constexpr int      stream_window_min       = 1 << 20;
-constexpr int      stream_window_max       = 6 << 20;
+// What one stream may have on its way: its speed is at most this much per round trip. The receive buffer of the socket may
+// be smaller, as it holds only what arrives between two reads.
+constexpr int      stream_window           = 6 << 20;
 
 // How long packets go out one by one after the way to a peer turned out to lead over a device that cannot cut up a
 // message, such as a tunnel. Peers behind another device wait no longer than this to get their segments back.
@@ -287,7 +286,6 @@ struct UtpManager::Internal : std::enable_shared_from_this<UtpManager::Internal>
   Internal(UtpManager* m) : manager(m) {}
 
   void                create_context();
-  void                set_stream_window();
   void                destroy_context();
 
   UtpSocket*          socket_for(int family) const;
@@ -691,7 +689,7 @@ UtpSocket::open(const sockaddr* bind_address, const std::string& device_name, ui
       this_thread::poll()->insert_read(this);
     });
 
-  LT_LOG("opened : %s", sa_pretty_str(m_address.get()).c_str());
+  LT_LOG("opened : %s : receive buffer:%i", sa_pretty_str(m_address.get()).c_str(), receive_buffer_size());
   return true;
 }
 
@@ -1434,28 +1432,15 @@ UtpManager::Internal::create_context() {
   utp_set_callback(context, UTP_GET_MILLISECONDS, &get_milliseconds);
   utp_set_callback(context, UTP_SENDTO, &on_sendto);
 
+  utp_context_set_option(context, UTP_RCVBUF, stream_window);
+  utp_context_set_option(context, UTP_SNDBUF, stream_window);
+
   read_buffer = std::make_unique<uint8_t[]>(UtpSocket::read_messages * UtpSocket::read_buffer_size);
 
   task_timer.slot()  = [this]() { receive_timer(); };
   task_absent.slot() = [this]() { receive_absent_timer(); };
 
   VirtualSocket::set_slot_before_wait([this]() { before_wait(); });
-}
-
-void
-UtpManager::Internal::set_stream_window() {
-  int window = stream_window_max;
-
-  for (auto* socket : { socket_inet.get(), socket_inet6.get() })
-    if (socket != nullptr && socket->is_open())
-      window = std::min(window, socket->receive_buffer_size() / 4);
-
-  window = std::max(window, stream_window_min);
-
-  utp_context_set_option(context, UTP_RCVBUF, window);
-  utp_context_set_option(context, UTP_SNDBUF, stream_window_max);
-
-  LT_LOG("stream window : receive:%i send:%i", window, stream_window_max);
 }
 
 void
@@ -1883,7 +1868,6 @@ UtpManager::open(const open_options& options) {
     return false;
   }
 
-  m_internal->set_stream_window();
   return true;
 }
 
