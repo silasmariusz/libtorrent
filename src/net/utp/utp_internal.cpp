@@ -69,6 +69,9 @@
 // An accepted connection is half open until the peer shows that it got the SYN-ACK. It ends with
 // UTP_ETIMEDOUT this many ms after the SYN, or after the last repeated SYN answered.
 #define SYN_RECV_TIMEOUT 30000
+// A closed connection delivers what was written before for this many ms. Then it ends, however many
+// ACKs still come: a peer that ACKs one packet now and then would keep all of it in memory for hours.
+#define CLOSE_TIMEOUT 30000
 
 // number of bytes to increase max window size by, per RTT. This is
 // scaled down linearly proportional to off_target. i.e. if all packets
@@ -768,6 +771,9 @@ struct UTPSocket {
 	uint64 rto_timeout;
 	// When the window size is set to zero, start this timer. It will send a new packet every 30secs.
 	uint64 zerowindow_time;
+
+	// When utp_close() sent the FIN
+	uint64 close_time;
 
 	// Connection IDs are 16 bits, as on the wire. The two IDs of a
 	// connection are one apart, so they can be 0xffff and 0.
@@ -1970,6 +1976,11 @@ void UTPSocket::check_timeouts()
 			 (int)(rto_timeout - ctx->current_ms), (uint)max_window, (uint)cur_window,
 			 statenames[state], cur_window_packets);
 	#endif
+
+	if (state == CS_FIN_SENT && (int)(ctx->current_ms - close_time) >= CLOSE_TIMEOUT) {
+		abort_connection(UTP_ETIMEDOUT);
+		return;
+	}
 
 	if (state != CS_DESTROY) flush_packets();
 
@@ -4359,6 +4370,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->retransmit_timeout	= 0;
 	conn->rto_timeout			= 0;
 	conn->zerowindow_time		= 0;
+	conn->close_time		= 0;
 	conn->average_delay			= 0;
 	conn->current_delay_samples	= 0;
 	conn->cur_window			= 0;
@@ -5458,6 +5470,7 @@ void utp_close(UTPSocket *conn)
 	case CS_CONNECTED_FULL:
 		utp_update_clock(conn->ctx, conn);
 		conn->state = CS_FIN_SENT;
+		conn->close_time = conn->ctx->current_ms;
 		conn->drop_reorder_payload();
 		conn->write_outgoing_packet(0, ST_FIN, NULL, 0);
 		break;
