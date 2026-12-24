@@ -36,6 +36,7 @@ public:
   void                cleanup_downloads();
 
   void                receive_tick();
+  void                receive_utp_absent(const sockaddr* sa);
 
 private:
   std::unique_ptr<ChunkManager>      m_chunk_manager;
