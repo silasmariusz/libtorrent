@@ -19,6 +19,7 @@
 #include "torrent/runtime/client_config.h"
 #include "torrent/utils/string_manip.h"
 #include "tracker/tracker_list.h"
+#include "utils/sha256.h"
 
 namespace torrent {
 
@@ -194,10 +195,13 @@ DownloadConstructor::parse_info(const Object& b) {
     if (b.has_key("length") || b.has_key("files"))
       throw input_error("Meta-download has file entries.");
 
-    if (b.get_key_string("pieces").length() != HashString::size_data)
+    // The hash of the metadata, which is SHA-256 when it is from a BEP 52 magnet link.
+    const auto& hash = b.get_key_string("pieces");
+
+    if (hash.size() != HashString::size_data && hash.size() != sizeof(Sha256Digest))
       throw input_error("Meta-download has invalid piece data.");
 
-    if (m_download->info()->name_sanitized() != utils::transform_to_hex_str(b.get_key_string("pieces")) + ".meta")
+    if (m_download->info()->name_sanitized() != utils::transform_to_hex_str(hash.substr(0, HashString::size_data)) + ".meta")
       throw input_error("Meta-download has invalid name.");
 
     chunkSize = 1;
@@ -523,6 +527,18 @@ parse_base32_sha1(const char* pos, const char* end, HashString& hash) {
   return hashItr != hash.end() || shift != base_shift ? NULL : pos;
 }
 
+// The only multihash used by BEP 52 is SHA-256, with the id 0x12 and the length 0x20. Returns an empty string for others.
+static std::string
+parse_multihash(const std::string& str) {
+  std::string hash(sizeof(Sha256Digest), '\0');
+
+  if (!str.starts_with("1220") || str.size() != 4 + 2 * hash.size() ||
+      utils::transform_from_hex(str.begin() + 4, str.end(), hash) != hash.end())
+    return {};
+
+  return hash;
+}
+
 void
 DownloadConstructor::parse_magnet_uri(Object& b, const std::string& uri) {
   if (uri.compare(0, 8, "magnet:?") != 0)
@@ -534,6 +550,7 @@ DownloadConstructor::parse_magnet_uri(Object& b, const std::string& uri) {
   Object trackers(Object::create_list());
   HashString hash;
   bool hashValid = false;
+  std::string hash_v2;
 
   while (pos != end) {
     const char* tagStart = pos;
@@ -547,7 +564,7 @@ DownloadConstructor::parse_magnet_uri(Object& b, const std::string& uri) {
     raw_string tag(tagStart, pos - tagStart);
     pos++;
 
-    // skip exact topics other than urn:btih, such as the urn:btmh a hybrid torrent adds
+    // the urn:btmh topic of BEP 52 is only used without an urn:btih, as a hybrid torrent is loaded using SHA-1
     bool is_btih = raw_bencode_equal_c_str(tag, "xt") &&
                    end - pos >= 9 && std::memcmp(pos, "urn:btih:", 9) == 0;
 
@@ -608,19 +625,24 @@ DownloadConstructor::parse_magnet_uri(Object& b, const std::string& uri) {
         throw input_error("Invalid magnet URI.");
       }
 
+    } else if (raw_bencode_equal_c_str(tag, "xt") && decoded.starts_with("urn:btmh:")) {
+      hash_v2 = parse_multihash(decoded.substr(9));
+
     } else if (raw_bencode_equal_c_str(tag, "tr")) {
       trackers.insert_back(Object::create_list()).insert_back(decoded);
     }
     // could also handle "dn" = display name (torrent name), but we can't really use that
   }
 
-  if (!hashValid)
+  std::string metadata_hash = hashValid ? hash.str() : hash_v2;
+
+  if (metadata_hash.empty())
     throw input_error("Invalid magnet URI.");
 
   Object& info = b.insert_key("info", Object::create_map());
 
-  info.insert_key("pieces", hash.str());
-  info.insert_key("name", utils::transform_to_hex_str(hash) + ".meta");
+  info.insert_key("pieces", metadata_hash);
+  info.insert_key("name", utils::transform_to_hex_str(metadata_hash.substr(0, HashString::size_data)) + ".meta");
   info.insert_key("meta_download", static_cast<int64_t>(1));
 
   if (!trackers.as_list().empty()) {
