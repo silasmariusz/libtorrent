@@ -4,6 +4,7 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 
+#include "net/virtual_socket.h"
 #include "torrent/exceptions.h"
 #include "torrent/system/event.h"
 
@@ -14,13 +15,16 @@ public:
   ~SocketStream() override;
 
   int                 read_stream(void* buf, uint32_t length);
-  int                 write_stream(const void* buf, uint32_t length);
+  int                 write_stream(const void* buf, uint32_t length, const std::shared_ptr<const void>& owner = nullptr);
 
   // Returns the number of bytes read, or zero if the socket is
   // blocking. On errors or closed sockets it will throw an
   // appropriate exception.
+  //
+  // A virtual socket may keep the owner of the written bytes and read them
+  // later, see VirtualSocket::send().
   uint32_t            read_stream_throws(void* buf, uint32_t length);
-  uint32_t            write_stream_throws(const void* buf, uint32_t length);
+  uint32_t            write_stream_throws(const void* buf, uint32_t length, const std::shared_ptr<const void>& owner = nullptr);
 
   // Handles all the error catching etc. Returns true if the buffer is
   // finished reading/writing.
@@ -54,13 +58,19 @@ SocketStream::read_stream(void* buf, uint32_t length) {
   if (length == 0)
     throw internal_error("Tried to read to buffer length 0.");
 
+  if (net::VirtualSocket::is_virtual(file_descriptor()))
+    return net::VirtualSocket::get(file_descriptor())->recv(buf, length);
+
   return ::recv(file_descriptor(), buf, length, 0);
 }
 
 inline int
-SocketStream::write_stream(const void* buf, uint32_t length) {
+SocketStream::write_stream(const void* buf, uint32_t length, const std::shared_ptr<const void>& owner) {
   if (length == 0)
     throw internal_error("Tried to write to buffer length 0.");
+
+  if (net::VirtualSocket::is_virtual(file_descriptor()))
+    return net::VirtualSocket::get(file_descriptor())->send(buf, length, owner);
 
   return ::send(file_descriptor(), buf, length, 0);
 }
