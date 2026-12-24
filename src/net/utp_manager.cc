@@ -1803,6 +1803,12 @@ UtpManager::stream_count() const {
 
 void
 UtpManager::tcp_connection_from(const sockaddr* sa) {
+  // One from the local network says nothing about the router. Over IPv6 there may be no router to pass.
+  auto address = sa_copy_unmapped(sa);
+
+  if (address->sa_family == AF_INET && !sa_is_private(address.get()) && !sa_is_loopback(address.get()) && !sa_is_link_local(address.get()))
+    m_is_reached_over_tcp = true;
+
   for (const auto& request : m_internal->accept_policy.tcp_connection_from(sa))
     m_internal->refuse(request.address.get(), request.packet.data());
 }
@@ -1815,6 +1821,8 @@ UtpManager::expect_peer(const sockaddr* sa) {
 bool
 UtpManager::open(const open_options& options) {
   close_sockets();
+
+  m_is_reached_over_tcp = false;
 
   m_internal->create_context();
 
