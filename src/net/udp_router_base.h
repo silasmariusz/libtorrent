@@ -122,6 +122,7 @@ protected:
   bool                try_write_with_queues(key_type id, connection_info* info);
   [[nodiscard]] int   try_write(key_type id, connection_info* info);
   [[nodiscard]] int   do_write(key_type id, connection_info* info);
+  static bool         is_address_error(int err);
 
   void                clear_timeout(connection_info* info);
   void                queue_timeout(key_type id, connection_info* info);
@@ -131,12 +132,16 @@ protected:
   void                receive_timeout();
 
   void                process_datagram(sockaddr* address, buffer_type& buffer, int bytes_read);
+  void                receive_shared_datagram(const sockaddr* address, const uint8_t* data, size_t length);
 
   void                event_read() override;
   void                event_write() override;
   void                event_error() override;
 
   system::Thread*        m_thread{};
+
+  // The descriptor sends through the socket of the uTP manager, which also reads and polls it.
+  bool                   m_is_shared{};
 
   connection_map         m_connections;
   write_queue_type       m_write_queue;
