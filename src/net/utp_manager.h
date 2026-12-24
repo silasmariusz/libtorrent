@@ -84,6 +84,9 @@ public:
   // A TCP connection came in: see UtpAcceptPolicy.
   void                tcp_connection_from(const sockaddr* sa);
 
+  // Whether TCP connections from the internet arrived on the listen port.
+  bool                is_tcp_port_open(int family) const;
+
   slot_accepted_type& slot_accepted();
 
   // A refused peer did not come over TCP. The address is the one its uTP attempt came from, so it is the way back

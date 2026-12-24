@@ -1861,6 +1861,11 @@ UtpManager::tcp_connection_from(const sockaddr* sa) {
 }
 
 bool
+UtpManager::is_tcp_port_open(int family) const {
+  return m_internal->accept_policy.is_tcp_port_open(family);
+}
+
+bool
 UtpManager::open(const open_options& options) {
   close_sockets();
 
@@ -1979,6 +1984,7 @@ uint64_t UtpManager::came_over_tcp_count() const { return 0; }
 uint64_t UtpManager::absent_count() const        { return 0; }
 
 void   UtpManager::tcp_connection_from(const sockaddr*) {}
+bool   UtpManager::is_tcp_port_open(int) const { return false; }
 
 bool   UtpManager::open(const open_options&) { return false; }
 int    UtpManager::share_socket(const sockaddr*, const std::string&, slot_foreign_type) { return -1; }

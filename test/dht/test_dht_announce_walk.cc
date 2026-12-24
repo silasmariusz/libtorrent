@@ -29,6 +29,7 @@
 #include "dht/dht_transaction.h"
 #include "dht/transactions/dht_search.h"
 #include "dht/udp_router.h"
+#include "net/utp_manager.h"
 #include "torrent/hash_string.h"
 #include "torrent/net/socket_address.h"
 #include "torrent/object.h"
@@ -414,6 +415,57 @@ public:
   }
 };
 
+// Sends a query and returns the "r" of the answer. Queries of the server that arrive before it are answered.
+torrent::Object
+ask_server(const FakeNode& node, const std::string& method, torrent::Object args) {
+  args.insert_key("id", node.id().str());
+
+  auto query = torrent::Object::create_map();
+  query.insert_key("a", std::move(args));
+  query.insert_key("q", method);
+  query.insert_key("t", std::string("xy"));
+  query.insert_key("y", std::string("q"));
+
+  std::ostringstream stream;
+  torrent::object_write_bencode(&stream, &query);
+  CPPUNIT_ASSERT(node.send_to_server(stream.str()) > 0);
+
+  torrent::Object message;
+
+  CPPUNIT_ASSERT(Walk::pump({}, [&] {
+      char buffer[2048];
+      auto size = node.receive(buffer, sizeof(buffer));
+
+      if (size < 0)
+        return false;
+
+      torrent::object_read_bencode_c(buffer, buffer + size, &message);
+
+      if (message.get_key_string("y") != "q")
+        return true;
+
+      Query from_server;
+      from_server.transaction_id = message.get_key_string("t");
+      node.reply_to_query(from_server);
+      return false;
+    }, std::chrono::milliseconds(1000)));
+
+  CPPUNIT_ASSERT_EQUAL(std::string("r"), message.get_key_string("y"));
+  return message.get_key("r");
+}
+
+// Announces to one node and tells whether the query had "implied_port".
+bool
+announces_implied_port() {
+  FakeNode node(1);
+  Walk     walk({&node});
+
+  walk.announce();
+  CPPUNIT_ASSERT(Walk::pump({&node}, [&] { return node.count("announce_peer") == 1; }, std::chrono::milliseconds(3000)));
+
+  return node.queries.back().packet.find("12:implied_porti1e") != std::string::npos;
+}
+
 void
 wait_for_tracker_events() {
   auto completed = std::make_shared<std::promise<void>>();
@@ -512,6 +564,63 @@ TestDhtAnnounceWalk::test_announce_peer_goes_to_eight_closest_with_their_tokens(
 
   for (auto& fake : net.cached)
     CPPUNIT_ASSERT_EQUAL(0u, fake->count("announce_peer"));
+}
+
+void
+TestDhtAnnounceWalk::test_announce_with_implied_port() {
+  FakeNode node(1);
+  Walk     walk({&node});
+
+  auto get_peers = torrent::Object::create_map();
+  get_peers.insert_key("info_hash", walk_target().str());
+
+  auto announce = get_peers;
+  announce.insert_key("token", ask_server(node, "get_peers", get_peers).get_key_string("token"));
+  announce.insert_key("port", int64_t{1});
+  announce.insert_key("implied_port", int64_t{1});
+  ask_server(node, "announce_peer", announce);
+
+  auto peers = ask_server(node, "get_peers", get_peers).get_key_list("values");
+
+  CPPUNIT_ASSERT_EQUAL(size_t{1}, peers.size());
+  CPPUNIT_ASSERT(node.compact().substr(torrent::HashString::size_data) == peers.front().as_string());
+
+  // Without it the port in the message counts.
+  announce.insert_key("implied_port", int64_t{0});
+  ask_server(node, "announce_peer", announce);
+
+  peers = ask_server(node, "get_peers", get_peers).get_key_list("values");
+
+  CPPUNIT_ASSERT_EQUAL(size_t{1}, peers.size());
+  CPPUNIT_ASSERT(std::string("\x7f\0\0\x01\0\x01", 6) == peers.front().as_string());
+}
+
+void
+TestDhtAnnounceWalk::test_implied_port_only_while_utp_is_the_way_in() {
+  CPPUNIT_ASSERT(!announces_implied_port());
+
+  if (!torrent::net::UtpManager::is_supported())
+    return;
+
+  auto*       utp_manager = torrent::runtime::network_manager()->utp_manager();
+  sockaddr_in any{};
+  any.sin_family = AF_INET;
+
+  torrent::net::UtpManager::open_options options;
+  options.inet_address = reinterpret_cast<sockaddr*>(&any);
+  options.port         = dht_port;
+  CPPUNIT_ASSERT(utp_manager->open(options));
+
+  CPPUNIT_ASSERT(announces_implied_port());
+
+  sockaddr_in peer{};
+  peer.sin_family      = AF_INET;
+  peer.sin_addr.s_addr = ::inet_addr("198.51.100.7");
+  utp_manager->tcp_connection_from(reinterpret_cast<sockaddr*>(&peer));
+
+  CPPUNIT_ASSERT(!announces_implied_port());
+
+  utp_manager->close();
 }
 
 void

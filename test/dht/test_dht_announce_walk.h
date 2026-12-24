@@ -9,6 +9,8 @@ class TestDhtAnnounceWalk : public TestFixtureWithMainNetTrackerThread {
   CPPUNIT_TEST(test_announce_reaches_the_eight_closest);
   CPPUNIT_TEST(test_walk_sends_get_peers);
   CPPUNIT_TEST(test_announce_peer_goes_to_eight_closest_with_their_tokens);
+  CPPUNIT_TEST(test_announce_with_implied_port);
+  CPPUNIT_TEST(test_implied_port_only_while_utp_is_the_way_in);
   CPPUNIT_TEST(test_no_second_get_peers_round);
   CPPUNIT_TEST(test_walk_continues_after_quick_timeout);
   CPPUNIT_TEST(test_oversized_token_keeps_walking);
@@ -47,6 +49,8 @@ public:
   void test_announce_reaches_the_eight_closest();
   void test_walk_sends_get_peers();
   void test_announce_peer_goes_to_eight_closest_with_their_tokens();
+  void test_announce_with_implied_port();
+  void test_implied_port_only_while_utp_is_the_way_in();
   void test_no_second_get_peers_round();
   void test_walk_continues_after_quick_timeout();
   void test_oversized_token_keeps_walking();

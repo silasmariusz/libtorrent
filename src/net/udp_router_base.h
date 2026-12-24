@@ -68,6 +68,9 @@ public:
 
   void                updated_network_config(int family);
 
+  // Whether it sends and receives through the socket of the uTP manager.
+  bool                is_shared() const;
+
   template <typename T = Info>
   void                set_unknown_callback(unknown_func fn);
 
@@ -165,6 +168,12 @@ template <typename Info>
 inline bool
 UdpRouterBase<Info>::has_connection_id(key_type id) const {
   return m_connections.find(id) != m_connections.end();
+}
+
+template <typename Info>
+inline bool
+UdpRouterBase<Info>::is_shared() const {
+  return m_is_shared;
 }
 
 template <typename Info>

@@ -25,6 +25,7 @@
 #include <map>
 #include <optional>
 #include <vector>
+#include <sys/socket.h>
 
 #include "torrent/net/socket_address_key.h"
 #include "torrent/net/types.h"
@@ -73,6 +74,9 @@ public:
 
   // Returns the requests that are to be refused now.
   std::vector<HeldRequest> tcp_connection_from(const sockaddr* address);
+
+  // Whether TCP connections from the internet arrive. The local network tells nothing about that.
+  bool                     is_tcp_port_open(int family) const;
 
   // Each absent peer is returned once.
   std::vector<AbsentPeer>  take_absent(time_type now);
@@ -131,6 +135,8 @@ private:
   uint64_t                 m_came_over_tcp_count{};
   uint64_t                 m_absent_count{};
 };
+
+inline bool     UtpAcceptPolicy::is_tcp_port_open(int family) const { return (family == AF_INET ? m_port_for_ipv4 : m_port_for_ipv6).is_open; }
 
 inline size_t   UtpAcceptPolicy::held_count() const          { return m_held_count; }
 inline size_t   UtpAcceptPolicy::remembered_count() const    { return m_peers.size(); }
