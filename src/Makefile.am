@@ -122,6 +122,7 @@ libtorrent_other_la_SOURCES = \
 	net/udns_library.h \
 	net/udp_router_base.h \
 	net/udp_router_impl.h \
+	net/utp_library.cc \
 	net/virtual_socket.cc \
 	net/virtual_socket.h \
 	\

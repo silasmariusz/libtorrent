@@ -42,6 +42,7 @@ TORRENT_WITHOUT_KQUEUE
 TORRENT_WITHOUT_EPOLL
 TORRENT_WITH_ADDRESS_SPACE
 TORRENT_WITH_INOTIFY
+TORRENT_ENABLE_UTP
 
 AC_ARG_ENABLE(attribute-visibility,
   AS_HELP_STRING([--disable-attribute-visibility],[disable symbol visibility attribute [[default=enable]]]),
