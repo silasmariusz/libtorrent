@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "data/mapped_copy.h"
 #include "torrent/exceptions.h"
 
 namespace torrent::net {
@@ -45,6 +46,62 @@ UtpBlockPool::put(UtpBlock* block) {
   block->next = m_free;
   m_free      = block;
   m_free_count++;
+}
+
+//
+// UtpReceiveQueue:
+//
+
+UtpReceiveQueue::~UtpReceiveQueue() {
+  while (m_first != nullptr)
+    m_pool->put(std::exchange(m_first, m_first->next));
+}
+
+void
+UtpReceiveQueue::append(const uint8_t* data, size_t length) {
+  m_size += length;
+
+  while (length != 0) {
+    if (m_last == nullptr || m_last->end == UtpBlock::size) {
+      auto* block = m_pool->get();
+
+      (m_last != nullptr ? m_last->next : m_first) = block;
+      m_last = block;
+    }
+
+    auto size = std::min<size_t>(length, UtpBlock::size - m_last->end);
+
+    std::memcpy(m_last->data + m_last->end, data, size);
+
+    m_last->end += size;
+    data        += size;
+    length      -= size;
+  }
+}
+
+size_t
+UtpReceiveQueue::read(void* buffer, size_t length) {
+  auto*  output = static_cast<uint8_t*>(buffer);
+  size_t copied = 0;
+
+  while (copied != length && m_first != nullptr) {
+    auto size = std::min<size_t>(length - copied, m_first->end - m_first->begin);
+
+    if (!copy_to_mapped_memory(output + copied, m_first->data + m_first->begin, size))
+      break;
+
+    copied         += size;
+    m_first->begin += size;
+
+    if (m_first->begin == m_first->end)
+      m_pool->put(std::exchange(m_first, m_first->next));
+  }
+
+  if (m_first == nullptr)
+    m_last = nullptr;
+
+  m_size -= copied;
+  return copied;
 }
 
 //

@@ -39,6 +39,8 @@ libtorrent_other_la_SOURCES = \
 	data/hash_queue.h \
 	data/hash_queue_node.cc \
 	data/hash_queue_node.h \
+	data/mapped_copy.cc \
+	data/mapped_copy.h \
 	data/memory_chunk.cc \
 	data/memory_chunk.h \
 	data/socket_file.cc \

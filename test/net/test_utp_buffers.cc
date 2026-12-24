@@ -4,8 +4,12 @@
 
 #include "test/net/test_utp_buffers.h"
 
+#include <cstdio>
+#include <cstring>
 #include <random>
 #include <string>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "net/utp_buffers.h"
 #include "torrent/exceptions.h"
@@ -13,6 +17,7 @@
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(test_utp_buffers, "net");
 
 using torrent::net::UtpBlockPool;
+using torrent::net::UtpReceiveQueue;
 using torrent::net::UtpSendQueue;
 
 namespace {
@@ -59,6 +64,66 @@ read(const UtpSendQueue& queue, uint64_t offset, size_t length) {
 }
 
 } // namespace
+
+void
+test_utp_buffers::test_received_bytes_keep_their_order() {
+  std::mt19937    random(1);
+  UtpBlockPool    pool;
+  UtpReceiveQueue queue(&pool);
+
+  std::string written, read_back;
+
+  for (int i = 0; i != 2000; ++i) {
+    auto bytes = random_bytes(random, random() % 3000);
+
+    queue.append(data_of(bytes), bytes.size());
+    written += bytes;
+
+    std::string buffer(random() % 20000, '\0');
+    auto        size = queue.read(buffer.data(), buffer.size());
+
+    CPPUNIT_ASSERT(size == buffer.size() || queue.empty());
+
+    read_back.append(buffer, 0, size);
+    CPPUNIT_ASSERT_EQUAL(written.size() - read_back.size(), queue.size());
+  }
+
+  std::string rest(queue.size(), '\0');
+
+  CPPUNIT_ASSERT_EQUAL(rest.size(), queue.read(rest.data(), rest.size()));
+  CPPUNIT_ASSERT(queue.empty());
+  CPPUNIT_ASSERT(written == read_back + rest);
+}
+
+// The second page of the mapping has no room in its file, as on a full disk: a plain copy into it raises SIGBUS.
+void
+test_utp_buffers::test_read_into_a_full_disk() {
+  const size_t page_size = sysconf(_SC_PAGESIZE);
+  auto*        file      = std::tmpfile();
+
+  CPPUNIT_ASSERT(file != nullptr);
+  CPPUNIT_ASSERT_EQUAL(0, ftruncate(fileno(file), page_size));
+
+  auto* memory = mmap(nullptr, 2 * page_size, PROT_READ | PROT_WRITE, MAP_SHARED, fileno(file), 0);
+  std::fclose(file);
+
+  CPPUNIT_ASSERT(memory != MAP_FAILED);
+
+  UtpBlockPool    pool;
+  UtpReceiveQueue queue(&pool);
+  std::string     bytes(page_size, 'x');
+
+  queue.append(data_of(bytes), bytes.size());
+
+  CPPUNIT_ASSERT_EQUAL(size_t{0}, queue.read(static_cast<char*>(memory) + page_size, page_size));
+  CPPUNIT_ASSERT_EQUAL(page_size, queue.size());
+
+  CPPUNIT_ASSERT_EQUAL(page_size, queue.read(memory, page_size));
+  CPPUNIT_ASSERT(queue.empty());
+  CPPUNIT_ASSERT_EQUAL(0, std::memcmp(memory, bytes.data(), page_size));
+
+  munmap(memory, 2 * page_size);
+}
 
 void
 test_utp_buffers::test_shared_bytes_stay_in_place() {

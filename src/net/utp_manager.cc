@@ -351,7 +351,7 @@ public:
   const sockaddr*     peer_address() const override { return m_peer.get(); }
   const sockaddr*     socket_address() const override;
 
-  size_t              received_size() const { return m_received_size; }
+  size_t              received_size() const { return m_receive_queue.size(); }
   bool                is_unclaimed() const { return m_unclaimed; }
   void                set_claimed();
 
@@ -377,11 +377,7 @@ private:
   utp_socket*           m_socket;
   c_sa_unique_ptr       m_peer;
 
-  // Received bytes that no one has asked for yet.
-  UtpBlock*             m_received_first{};
-  UtpBlock*             m_received_last{};
-  size_t                m_received_size{};
-
+  UtpReceiveQueue       m_receive_queue;
   UtpSendQueue          m_send_queue;
   UtpSocket*            m_sending_socket{}; // The socket with packets that refer to m_send_queue.
 
@@ -400,6 +396,7 @@ UtpStream::UtpStream(UtpManager::Internal* manager, utp_socket* socket, const so
   : m_manager(manager->shared_from_this()),
     m_socket(socket),
     m_peer(sa_copy(peer)),
+    m_receive_queue(&manager->blocks),
     m_send_queue(&manager->blocks),
     m_index(manager->streams.size()),
     m_unclaimed(incoming) {
@@ -418,9 +415,6 @@ UtpStream::~UtpStream() {
 
   if (m_sending_socket != nullptr)
     m_sending_socket->forget(this);
-
-  while (m_received_first != nullptr)
-    m_manager->blocks.put(std::exchange(m_received_first, m_received_first->next));
 
   m_manager->streams[m_index] = m_manager->streams.back();
   m_manager->streams[m_index]->m_index = m_index;
@@ -444,7 +438,7 @@ UtpStream::socket_address() const {
 
 ssize_t
 UtpStream::recv(void* buffer, size_t length) {
-  if (m_received_size == 0) {
+  if (m_receive_queue.empty()) {
     if (m_error != 0) {
       errno = m_error;
       return -1;
@@ -458,35 +452,21 @@ UtpStream::recv(void* buffer, size_t length) {
     return -1;
   }
 
-  auto*  output = static_cast<uint8_t*>(buffer);
-  size_t left   = std::min(length, m_received_size);
-  auto   result = static_cast<ssize_t>(left);
+  auto copied = m_receive_queue.read(buffer, length);
 
-  m_received_size -= left;
-
-  while (left != 0) {
-    auto size = std::min<size_t>(left, m_received_first->end - m_received_first->begin);
-
-    std::memcpy(output, m_received_first->data + m_received_first->begin, size);
-
-    output         += size;
-    left           -= size;
-    m_received_first->begin += size;
-
-    if (m_received_first->begin == m_received_first->end)
-      m_manager->blocks.put(std::exchange(m_received_first, m_received_first->next));
+  // As recv() answers when it cannot write to a mapped file.
+  if (copied == 0 && length != 0) {
+    errno = EFAULT;
+    return -1;
   }
 
-  if (m_received_first == nullptr)
-    m_received_last = nullptr;
-
-  if (m_received_size == 0 && !m_eof && m_error == 0)
+  if (m_receive_queue.empty() && !m_eof && m_error == 0)
     clear_ready(flag_read);
 
   if (m_socket != nullptr)
     utp_read_drained(m_socket);
 
-  return result;
+  return copied;
 }
 
 ssize_t
@@ -563,25 +543,7 @@ UtpStream::release_acknowledged() {
 
 void
 UtpStream::receive_data(const uint8_t* data, size_t length) {
-  m_received_size += length;
-
-  while (length != 0) {
-    if (m_received_last == nullptr || m_received_last->end == UtpBlock::size) {
-      auto* block = m_manager->blocks.get();
-
-      (m_received_last != nullptr ? m_received_last->next : m_received_first) = block;
-      m_received_last = block;
-    }
-
-    auto size = std::min<size_t>(length, UtpBlock::size - m_received_last->end);
-
-    std::memcpy(m_received_last->data + m_received_last->end, data, size);
-
-    m_received_last->end += size;
-    data        += size;
-    length      -= size;
-  }
-
+  m_receive_queue.append(data, length);
   set_ready(flag_read);
 }
 
@@ -1682,7 +1644,7 @@ UtpManager::Internal::on_read(utp_callback_arguments* args) {
     return 0;
 
   // libutp says nothing when the first data makes an incoming stream writable.
-  if (stream->m_unclaimed && stream->m_received_size == 0) {
+  if (stream->m_unclaimed && stream->m_receive_queue.empty()) {
     internal_of(args)->streams_to_hand_over.push_back(stream);
     stream->receive_connected();
   }

@@ -40,6 +40,31 @@ private:
   size_t              m_free_count{};
 };
 
+// What arrived in a stream and was not read yet.
+class UtpReceiveQueue {
+public:
+  UtpReceiveQueue(UtpBlockPool* pool);
+  ~UtpReceiveQueue();
+
+  bool                empty() const;
+  size_t              size() const;
+
+  void                append(const uint8_t* data, size_t length);
+
+  // Moves up to 'length' bytes to 'buffer', most often a piece in a mapped file, and returns how many. Fewer than there
+  // are, or none, when the buffer cannot be written as the disk is full.
+  size_t              read(void* buffer, size_t length);
+
+private:
+  UtpReceiveQueue(const UtpReceiveQueue&) = delete;
+  UtpReceiveQueue& operator=(const UtpReceiveQueue&) = delete;
+
+  UtpBlockPool*       m_pool;
+  UtpBlock*           m_first{};
+  UtpBlock*           m_last{};
+  size_t              m_size{};
+};
+
 // Everything that was written to a stream and that the peer has not acknowledged. libutp keeps only the headers of its
 // packets and asks for the payload by its place in the stream each time it sends one.
 //
@@ -93,6 +118,11 @@ private:
   UtpBlock*           m_first{};
   UtpBlock*           m_last{};
 };
+
+inline UtpReceiveQueue::UtpReceiveQueue(UtpBlockPool* pool) : m_pool(pool) {}
+
+inline bool   UtpReceiveQueue::empty() const { return m_size == 0; }
+inline size_t UtpReceiveQueue::size() const  { return m_size; }
 
 inline UtpSendQueue::UtpSendQueue(UtpBlockPool* pool) : m_pool(pool) {}
 inline UtpSendQueue::~UtpSendQueue() { clear(); }

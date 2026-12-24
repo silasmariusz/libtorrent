@@ -6,6 +6,8 @@
 class test_utp_buffers : public test_fixture {
   CPPUNIT_TEST_SUITE(test_utp_buffers);
 
+  CPPUNIT_TEST(test_received_bytes_keep_their_order);
+  CPPUNIT_TEST(test_read_into_a_full_disk);
   CPPUNIT_TEST(test_shared_bytes_stay_in_place);
   CPPUNIT_TEST(test_owner_is_held_until_acknowledged);
   CPPUNIT_TEST(test_bytes_without_owner_are_copied);
@@ -15,6 +17,8 @@ class test_utp_buffers : public test_fixture {
   CPPUNIT_TEST_SUITE_END();
 
 public:
+  static void test_received_bytes_keep_their_order();
+  static void test_read_into_a_full_disk();
   static void test_shared_bytes_stay_in_place();
   static void test_owner_is_held_until_acknowledged();
   static void test_bytes_without_owner_are_copied();
