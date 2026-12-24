@@ -18,6 +18,12 @@ are those of the emulated line.
 | File | What was measured |
 |---|---|
 | `clients/matrix.jsonl` | 100 and 1000 peers with 10, 100 and 1000 torrents, all clients, three rounds; made with `matrix.py` |
+| `clients/matrix-fast.jsonl` | Four cells of the same with peers that give or take 4000 MiB/s together instead of 1000 |
+| `clients/matrix-line.jsonl` | 100 peers and 100 torrents over a line of 1000 Mbit/s and 40 ms |
+| `clients/final.jsonl` | The finished engine in four cells of the matrix, and in turn with the engine of the matrix, 32 runs |
+| `clients/utponly.jsonl` | 100 torrents from 100 peers without TCP, for an rtorrent without uTP |
+| `clients/nolimit.jsonl` | One seeder and one downloader without a limit, five builds, five runs each |
+| `clients/restart.jsonl` | The same pair with and without the UDP sockets kept open when the listen port is restarted, five runs each |
 | `clients/grid.jsonl` | One seeder, one downloader and a line of 200 Mbit/s: 20, 100 and 200 ms, with and without loss; made with `grid.py` |
 | `clients/cpu.jsonl` | The CPU time of the receiver, with and without the write threads of our package |
 | `home-line/home11.jsonl`, `home12.jsonl` | A home uplink with 1 to 200 peers: ping, a call, another device's upload and download; made with `home.py` |
@@ -35,13 +41,17 @@ are those of the emulated line.
 | `seed-speed/far.jsonl` | The same pairs at 50, 100 and 200 ms |
 | `first-engine/` | Runs with earlier states of the code: `results-order.jsonl` is packets out of order before and after, `results-closed.jsonl` a client whose port is closed, `results-bbr.jsonl` TCP with BBR and CUBIC, `hunt*.log` connections that stood still, `patches.log` each libutp change by itself, `plain.log` one datagram per system call |
 
-A file that is named here and missing in `results/` is not finished yet.
+The bench once went on counting bytes after it had stopped the clock. The rows of `clients/matrix.jsonl` that this touched were counted again from
+their own samples. The other files were not affected.
 
 ## Names of the engines
 
 | Name in the results | What it is |
 |---|---|
 | `rt-final2` | rtorrent and libtorrent 0.16.31 with uTP and the other patches of our package |
+| `rt-guard` | `rt-final2` with one SIGBUS handler for all peers that are ready |
+| `rt-keep` | `rt-guard` that also keeps its UDP sockets open when the listen port is restarted |
+| `rt-final3` | `rt-keep` that also forgets which networks reached us over TCP when the mode changes: the finished code |
 | `rt-without` | The same without uTP |
 | `rt-safe` | 0.16.31 with uTP only |
 | `rt-full`, `rt-order`, `rt-seg`, `rt-final` | Earlier states of the same code |

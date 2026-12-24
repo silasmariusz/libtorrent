@@ -82,7 +82,7 @@ def main():
             print("| %s | %s |" % (client, " | ".join(row)))
 
     print("Medians of %d runs; [n] marks a cell with fewer." % most)
-    table("MiB/s over the whole run", lambda run: run["had_mib"] / run["seconds"], "%.1f")
+    table("MiB/s over the whole run", lambda run: run["mib_s"], "%.1f")
     table("MiB/s from the first byte to the last", lambda run: run["had_mib"] / (run["seconds"] - run["first_byte"]), "%.1f")
     table("Processor time, sender and receiver together, seconds per GiB", lambda run: run["cpu_seed"] + run["cpu_leech"], "%.2f")
     table("Processor time of the sender alone, seconds per GiB", lambda run: run["cpu_seed"], "%.2f")

@@ -427,7 +427,7 @@ def swarm_run(options):
                     complete = client.progress()[1]
                 if complete == len(torrents) or now > options.limit:
                     break
-        usage_end, after, seconds = client.usage(), path.counters(LEECH), time.time() - started
+        usage_end, after, seconds, lines = client.usage(), path.counters(LEECH), time.time() - started, read_stats()
         if options.mode == "seed":
             complete = client.progress()[1]
         details, version = client.details(), client.version()
@@ -439,15 +439,18 @@ def swarm_run(options):
         path_stats = path.last_stats()
         path.close()
 
-    lines = read_stats()
+    # A busy client can take minutes to answer the questions after the run, and the peers go on receiving meanwhile: for the
+    # serving client the bytes and the time come from the last line written before those questions.
+    if options.mode == "seed":
+        lines = read_stats()
     last = lines[-1]
     keys = ("sent_tcp", "sent_utp") if options.mode == "seed" else ("received_tcp", "received_utp")
     moved = last[keys[0]] + last[keys[1]]
     cpu = usage_end[0] + usage_end[1] - usage_begin[0] - usage_begin[1]
     had = min(moved, wanted) if options.mode == "seed" else moved
     is_finished = complete == options.torrents if options.mode == "seed" else last["complete"] == copies
-    if options.mode == "leech" and is_finished:
-        seconds = next(line["at"] for line in lines if line["complete"] == copies)
+    if options.mode == "leech":
+        seconds = next(line["at"] for line in lines if line["complete"] == copies) if is_finished else last["at"]
     result = {
         "mode": options.mode, "client": options.client, "version": version, "equal": options.equal, "peers": options.peers, "torrents": options.torrents,
         "per_torrent": options.per_torrent, "torrent_mib": mib, "peer_rate": options.peer_rate, "tcp_only": options.tcp_only,

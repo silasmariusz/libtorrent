@@ -23,6 +23,10 @@ bench/rig.sh HOST down
 Let nothing else run on the machine: every number here is a speed or a CPU time. `matrix run`
 adds one line a run and skips what its file already has, so it goes on after a stop.
 
+In a matrix all peers together send or take at most 1000 MiB/s, so a client faster than that shows the peers' limit and not its
+own. `--all-peers-mib-s 4000` lifts it. Give such a run a file of its own: the limit is not part of what `matrix run` compares
+when it skips finished runs.
+
 With `--without NAME` the matrix runs one more client: an rtorrent built without the uTP patches. Next to "rtorrent, uTP
 off" it shows what the patches change for a user who never turns uTP on.
 
@@ -73,7 +77,9 @@ flowchart LR
   with the time to the first byte. For the link without a limit read the first: 1400 MiB take less than a second there, and
   a client that reports late what it has looks too fast in the second.
 - **MiB/s** of `swarm` is all torrent data over the whole time, from the start of the peers to the last finished torrent
-  or to the end of the run. **Finished** says how many copies were complete by then, in the worst of the runs.
+  or to the end of the run. **Finished** says how many copies were complete by then, in the worst of the runs. The bytes and
+  the end of the clock come from the same line of the generator, before the client is asked for its details: a client that
+  answers late must not gain bytes by it.
 - The peers of `swarm` take both transports and dial uTP first. A client without uTP does not answer, so such a peer waits
   for libutp's timeout before it dials TCP. The rows "all peers TCP only" and "all peers uTP only" leave that wait out.
 - **CPU s/GiB** is the user and system time of the client's process, from `/proc/<pid>/stat`, per GiB of torrent data.
