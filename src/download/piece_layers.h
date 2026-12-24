@@ -11,6 +11,7 @@
 namespace torrent {
 
 struct HashRequest;
+class Object;
 
 // The hashes of a BEP 52 torrent. Each file has the root of its own merkle tree, and a piece layer with the hash of each
 // of its chunks. A file that fits in one chunk has no layer, as the root is also the hash of the chunk.
@@ -42,6 +43,12 @@ public:
 
   // Returns false if the hashes do not belong to the root of the file.
   bool                set_layer(size_t file_index, const std::string& layer);
+
+  // Uses the "piece layers" dictionary of a torrent for the files without a layer. Returns false if any entry is invalid.
+  bool                load(const Object& layers);
+  void                save(Object& layers) const;
+
+  bool                is_complete() const;
 
   uint32_t            chunk_height(uint32_t index) const { return find(index).chunk_height; }
 
