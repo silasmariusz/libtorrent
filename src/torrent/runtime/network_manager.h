@@ -83,6 +83,10 @@ protected:
   auto                listen_inet6_unsafe()           { return m_listen_inet6.get(); }
 
 private:
+  // Stops a DHT that is on the listen port while the sockets of the port change, and starts it again when it goes out
+  // of scope. Not while the lock is held.
+  class PausedDht;
+
   bool                listen_open_unsafe(uint16_t first, uint16_t last);
   void                utp_open_unsafe();
   void                listen_close_unsafe();
