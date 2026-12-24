@@ -215,6 +215,17 @@ test_utp_buffers::test_bytes_without_owner_are_copied() {
 }
 
 void
+test_utp_buffers::test_nothing_is_found_in_an_empty_queue() {
+  UtpBlockPool pool;
+  UtpSendQueue queue(&pool);
+
+  std::vector<iovec> parts;
+  queue.find(0, 0, parts);
+
+  CPPUNIT_ASSERT(parts.empty());
+}
+
+void
 test_utp_buffers::test_missing_range_throws() {
   UtpBlockPool pool;
   UtpSendQueue queue(&pool);

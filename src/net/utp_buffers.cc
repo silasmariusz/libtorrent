@@ -216,6 +216,9 @@ UtpSendQueue::find(uint64_t offset, size_t length, std::vector<iovec>& parts) co
   if (offset < begin_offset() || offset + length > m_end_offset)
     throw internal_error("UtpSendQueue::find() bytes that are not in the queue.");
 
+  if (length == 0)
+    return;
+
   auto itr = std::upper_bound(m_parts.begin(), m_parts.end(), offset, [](uint64_t value, const Part& part) { return value < part.offset; });
 
   for (--itr; length != 0; ++itr) {
