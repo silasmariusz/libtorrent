@@ -9,6 +9,7 @@
 #include "manager.h"
 #include "download/download_protocol.h"
 #include "net/throttle_list.h"
+#include "net/virtual_socket.h"
 #include "protocol/encryption_policy.h"
 #include "protocol/extensions.h"
 #include "protocol/handshake_manager.h"
@@ -175,7 +176,12 @@ Handshake::initialize_outgoing(HandshakeManager* handshake_manager, int fd, cons
   this_thread::poll()->open(this);
   this_thread::poll()->insert_write(this);
 
-  this_thread::scheduler()->wait_for_ceil_seconds(&m_task_timeout, 60s);
+  if (net::VirtualSocket::is_virtual(fd))
+    this_thread::scheduler()->wait_for_ceil_seconds(&m_task_timeout, connect_timeout_utp);
+  else if (m_has_other_transport)
+    this_thread::scheduler()->wait_for_ceil_seconds(&m_task_timeout, connect_timeout_before_utp);
+  else
+    this_thread::scheduler()->wait_for_ceil_seconds(&m_task_timeout, connect_timeout);
 }
 
 void
@@ -238,7 +244,12 @@ Handshake::destroy_connection(bool use_socket_manager) {
 
 inline uint32_t
 Handshake::read_unthrottled(void* buf, uint32_t length) {
-  return m_download_throttle->node_used_unthrottled(read_stream_throws(buf, length));
+  auto received = read_stream_throws(buf, length);
+
+  if (received != 0)
+    m_has_received = true;
+
+  return m_download_throttle->node_used_unthrottled(received);
 }
 
 inline uint32_t
@@ -1003,8 +1014,18 @@ Handshake::event_write() {
       if (!fd_get_socket_error(file_descriptor(), &socket_error))
         throw internal_error("Handshake::event_write() fd_get_socket_error failed : " + std::string(std::strerror(errno)));
 
-      if (socket_error != 0)
+      if (socket_error != 0) {
+        m_is_refused = socket_error == ECONNREFUSED;
         throw handshake_error(handshake_failed, e_handshake_network_unreachable);
+      }
+
+      if (net::VirtualSocket::is_virtual(file_descriptor()))
+        m_peerInfo->set_flags(PeerInfo::flag_utp_first);
+      else
+        m_peerInfo->unset_flags(PeerInfo::flag_utp_first);
+
+      if (net::VirtualSocket::is_virtual(file_descriptor()) || m_has_other_transport)
+        this_thread::scheduler()->update_wait_for_ceil_seconds(&m_task_timeout, connect_timeout);
 
       [[fallthrough]];
     case PROXY_WRITE:

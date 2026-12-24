@@ -19,7 +19,9 @@
 #include "torrent/download/resource_manager.h"
 #include "torrent/download_info.h"
 #include "torrent/peer/client_list.h"
+#include "torrent/peer/connection_list.h"
 #include "torrent/runtime/download_manager.h"
+#include "torrent/runtime/network_config.h"
 #include "torrent/runtime/network_manager.h"
 #include "torrent/runtime/socket_manager.h"
 #include "torrent/utils/functional.h"
@@ -65,6 +67,7 @@ Manager::Manager()
   runtime::network_manager()->listen_inet_unsafe()->slot_accepted()  = [this](auto& handshake, auto fd, auto sa) { return m_handshake_manager->add_incoming(handshake, fd, sa); };
   runtime::network_manager()->listen_inet6_unsafe()->slot_accepted() = [this](auto& handshake, auto fd, auto sa) { return m_handshake_manager->add_incoming(handshake, fd, sa); };
   runtime::network_manager()->utp_manager()->slot_accepted()         = [this](auto& handshake, auto fd, auto sa) { return m_handshake_manager->add_incoming(handshake, fd, sa); };
+  runtime::network_manager()->utp_manager()->slot_absent()           = [this](auto sa) { receive_utp_absent(sa); };
 
   m_resource_manager->push_group("default");
   m_resource_manager->group_back()->up_queue()->set_heuristics(HEURISTICS_UPLOAD_LEECH);
@@ -109,6 +112,24 @@ Manager::initialize_download(std::shared_ptr<download::DownloadCore> download) {
   d->main()->set_download_throttle(m_downloadThrottle->throttle_list());
   runtime::download_manager()->insert(download);
   rollback.reset();
+}
+
+// The peer asked for one connection and which download it was for is not known, so one is dialled. The peer's next
+// attempts are accepted.
+void
+Manager::receive_utp_absent(const sockaddr* sa) {
+  if (runtime::network_config()->is_block_outgoing())
+    return;
+
+  for (const auto& download : *runtime::download_manager()) {
+    auto* main = download->main();
+
+    if (!main->info()->is_active() || main->connection_list()->size() >= main->connection_list()->max_size())
+      continue;
+
+    if (m_handshake_manager->add_outgoing_utp(sa, main))
+      return;
+  }
 }
 
 void

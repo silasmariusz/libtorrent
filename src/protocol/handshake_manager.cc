@@ -34,7 +34,10 @@ namespace torrent {
 
 namespace {
 
+EncryptionPolicy outgoing_encryption_policy(DownloadProtocol* download);
+
 int  open_and_connect_socket(const sockaddr* connect_address);
+int  connect_utp(const sockaddr* sa);
 bool setup_socket(int fd, int family);
 bool filter_sockaddr(const sockaddr* sa);
 
@@ -133,24 +136,32 @@ HandshakeManager::add_outgoing(const sockaddr* sa, DownloadProtocol* download) {
       !filter_sockaddr(sa))
     return;
 
-  auto encryption_policy = [download]() {
-      if (download->info()->is_meta_download())
-        return EncryptionPolicy(ENCRYPTION_MODE_DENY, ENCRYPTION_MODE_DENY);
-
-      return EncryptionPolicy(runtime::network_config()->encryption_modes());
-    }();
-
   if (sa_is_v4mapped(sa))
-    create_outgoing(sa_from_v4mapped(sa).get(), download, encryption_policy);
+    create_outgoing(sa_from_v4mapped(sa).get(), download, outgoing_encryption_policy(download), transport::any);
   else
-    create_outgoing(sa, download, encryption_policy);
+    create_outgoing(sa, download, outgoing_encryption_policy(download), transport::any);
+}
+
+bool
+HandshakeManager::add_outgoing_utp(const sockaddr* sa, DownloadProtocol* download) {
+  auto [first, last] = download->peer_list()->equal_range(socket_address_key::from_sockaddr(sa));
+
+  if (first == last || std::any_of(first, last, [](auto& entry) { return entry.second->is_connected(); }))
+    return false;
+
+  if (!runtime::socket_manager()->can_open_socket(runtime::category_generic) ||
+      !filter_sockaddr(sa))
+    return false;
+
+  create_outgoing(sa, download, outgoing_encryption_policy(download), transport::utp_only);
+  return true;
 }
 
 void
-HandshakeManager::create_outgoing(const sockaddr* sa, DownloadProtocol* download, const EncryptionPolicy& policy) {
+HandshakeManager::create_outgoing(const sockaddr* sa, DownloadProtocol* download, const EncryptionPolicy& policy, transport allowed) {
   int connection_options = PeerList::connect_keep_handshakes;
 
-  if (!policy.is_retrying())
+  if (!policy.is_retrying() && allowed == transport::any)
     connection_options |= PeerList::connect_filter_recent;
 
   PeerInfo* peer_info = download->peer_list()->connected(sa, connection_options);
@@ -173,8 +184,30 @@ HandshakeManager::create_outgoing(const sockaddr* sa, DownloadProtocol* download
     return sa_copy(sa);
   }();
 
+  // A proxy carries TCP only.
+  bool can_use_utp = !handshake->proxy() && runtime::network_manager()->utp_manager()->is_open_family(sa->sa_family);
+  bool is_utp      = allowed == transport::utp_only || allowed == transport::utp_again ||
+                     (allowed == transport::any && can_use_utp && peer_info->is_utp_first());
+
+  handshake->set_other_transport((allowed == transport::any || allowed == transport::tcp_then_utp) && can_use_utp);
+  handshake->set_last_attempt(allowed == transport::utp_again);
+
+  auto connect_func = [&]() {
+      if (is_utp)
+        return can_use_utp ? connect_utp(sa) : -1;
+
+      return open_and_connect_socket(connect_address.get());
+    };
+
   auto open_func = [&]() {
-      int fd = open_and_connect_socket(connect_address.get());
+      int fd = connect_func();
+
+      if (fd == -1 && handshake->has_other_transport()) {
+        handshake->set_other_transport(false);
+
+        is_utp = !is_utp;
+        fd     = connect_func();
+      }
 
       if (fd == -1)
         return;
@@ -296,6 +329,12 @@ HandshakeManager::receive_failed(Handshake* ptr, int message, int error) {
   if (error == Handshake::e_handshake_inactive_download && handshake->peer_info() != nullptr)
     handshake->peer_info()->set_last_handshake(0);
 
+  bool is_utp            = net::VirtualSocket::is_virtual(handshake->file_descriptor());
+  bool is_connect_failed = !handshake->is_incoming() && handshake->state() == Handshake::CONNECTING;
+
+  if (is_utp && is_connect_failed)
+    handshake->peer_info()->unset_flags(PeerInfo::flag_utp_first);
+
   handshake->destroy_connection();
 
   LT_LOG_SA(sa, "received error: message:%x %s.", message, handshake_strerror(error));
@@ -305,18 +344,56 @@ HandshakeManager::receive_failed(Handshake* ptr, int message, int error) {
   if (handshake->is_incoming())
     return;
 
+  if (is_connect_failed && handshake->has_other_transport()) {
+    if (!runtime::socket_manager()->can_open_socket(runtime::category_generic))
+      return;
+
+    LT_LOG_SA(sa, "no answer over %s, connecting over %s", is_utp ? "utp" : "tcp", is_utp ? "tcp" : "utp");
+
+    if (!is_utp)
+      return create_outgoing(sa, handshake->download(), policy, transport::utp_only);
+
+    return create_outgoing(sa, handshake->download(), policy, handshake->is_refused() ? transport::tcp_then_utp : transport::tcp_only);
+  }
+
+  // A peer that prefers TCP refuses the first request over uTP and waits for a TCP connection. The second request tells
+  // it that there is not going to be one, see net::UtpAcceptPolicy.
+  if (is_connect_failed && is_utp && handshake->is_refused() && !handshake->is_last_attempt()) {
+    if (!runtime::socket_manager()->can_open_socket(runtime::category_generic))
+      return;
+
+    LT_LOG_SA(sa, "refused over utp and tcp has failed, asking again", 0);
+    return create_outgoing(sa, handshake->download(), policy, transport::utp_again);
+  }
+
   if (policy.retry_plaintext_handshake())
     policy = EncryptionPolicy(ENCRYPTION_MODE_DENY, policy.stream_mode());
   else if (policy.retry_encrypted_handshake())
     policy = EncryptionPolicy(ENCRYPTION_MODE_REQUIRE, policy.stream_mode());
   else
-    return;
+    return retry_silent_peer(handshake.get(), is_utp);
 
   policy.set_retrying();
 
   LT_LOG_SA(sa, "retrying handshake: %s/%s", policy.handshake_c_str(), policy.stream_c_str());
 
-  create_outgoing(sa, handshake->download(), policy);
+  create_outgoing(sa, handshake->download(), policy, transport::any);
+}
+
+// A client that is set to use uTP only still takes TCP connections, and closes them at once.
+void
+HandshakeManager::retry_silent_peer(Handshake* handshake, bool is_utp) {
+  if (is_utp || handshake->has_received() || !handshake->has_other_transport())
+    return;
+
+  if (!runtime::socket_manager()->can_open_socket(runtime::category_generic))
+    return;
+
+  auto policy = outgoing_encryption_policy(handshake->download());
+  policy.set_retrying();
+
+  LT_LOG_SA(handshake->socket_address(), "closed over tcp without an answer, connecting over utp", 0);
+  create_outgoing(handshake->socket_address(), handshake->download(), policy, transport::utp_only);
 }
 
 void
@@ -328,6 +405,14 @@ HandshakeManager::receive_timeout(Handshake* h) {
 }
 
 namespace {
+
+EncryptionPolicy
+outgoing_encryption_policy(DownloadProtocol* download) {
+  if (download->info()->is_meta_download())
+    return EncryptionPolicy(ENCRYPTION_MODE_DENY, ENCRYPTION_MODE_DENY);
+
+  return EncryptionPolicy(runtime::network_config()->encryption_modes());
+}
 
 int
 open_and_connect_socket(const sockaddr* connect_address) {
@@ -368,6 +453,16 @@ open_and_connect_socket(const sockaddr* connect_address) {
   }
 
   return fd;
+}
+
+int
+connect_utp(const sockaddr* sa) {
+  auto [bind_address, device_name] = runtime::network_config()->bind_address_for_udp_connect(sa->sa_family);
+
+  if (bind_address == nullptr)
+    return -1;
+
+  return runtime::network_manager()->utp_manager()->connect(sa);
 }
 
 bool

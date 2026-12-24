@@ -35,6 +35,10 @@ public:
   void                add_incoming(std::unique_ptr<Handshake>& handshake, int fd, const sockaddr* sa);
   void                add_outgoing(const sockaddr* sa, DownloadProtocol* info);
 
+  // Dials a peer that asked for a uTP connection, was sent to TCP and did not come. False when the download does not
+  // know the address or has a connection to it.
+  bool                add_outgoing_utp(const sockaddr* sa, DownloadProtocol* info);
+
   slot_download&      slot_download_id()         { return m_slot_download_id; }
   slot_download&      slot_download_obfuscated() { return m_slot_download_obfuscated; }
 
@@ -52,7 +56,17 @@ private:
   HandshakeManager(const HandshakeManager&) = delete;
   HandshakeManager& operator=(const HandshakeManager&) = delete;
 
-  void                create_outgoing(const sockaddr* sa, DownloadProtocol* info, const EncryptionPolicy& policy);
+  enum class transport {
+    any,            // The one that suits the peer, and the other one if that fails.
+    tcp_only,
+    tcp_then_utp,
+    utp_only,
+    utp_again,      // The peer refused the first request over uTP.
+  };
+
+  void                create_outgoing(const sockaddr* sa, DownloadProtocol* info, const EncryptionPolicy& policy, transport allowed);
+
+  void                retry_silent_peer(Handshake* handshake, bool is_utp);
 
   value_type          find_and_erase(Handshake* handshake);
 
