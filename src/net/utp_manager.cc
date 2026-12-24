@@ -78,8 +78,10 @@ constexpr auto     segmented_retry_interval = 30s;
 // Microseconds the wall clock may drift from the steady one between two reads of a socket.
 constexpr int64_t  max_clock_drift         = 1000;
 
-// Accepted streams whose peers have not sent any data yet.
+// Accepted streams whose peers have not sent any data yet. libutp gives up on them after the same time, but not on one
+// whose peer has sent a packet without data.
 constexpr size_t   max_unclaimed_streams   = 512;
+constexpr auto     unclaimed_time_limit    = 30s;
 
 constexpr size_t   utp_header_size      = 20;
 constexpr size_t   utp_id_offset        = 2;
@@ -288,6 +290,7 @@ struct UtpManager::Internal : std::enable_shared_from_this<UtpManager::Internal>
   void                process_packet(const uint8_t* data, size_t length, const sockaddr* sa, uint64_t received);
   void                process_foreign_packet(const uint8_t* data, size_t length, const sockaddr* sa);
   void                hand_over_streams();
+  void                close_silent_streams();
   void                before_wait();
 
   void                start_timer();
@@ -329,7 +332,9 @@ struct UtpManager::Internal : std::enable_shared_from_this<UtpManager::Internal>
   UtpBlockPool               blocks;
   std::vector<UtpStream*>    streams;
   std::vector<UtpStream*>    streams_to_hand_over;
-  size_t                     unclaimed_count{};
+
+  // Incoming streams whose peer has sent no data yet, the oldest first.
+  std::vector<UtpStream*>    unclaimed_streams;
 
   UtpAcceptPolicy            accept_policy;
   UtpAcceptPolicy::answer    last_answer{UtpAcceptPolicy::answer::accept};
@@ -352,7 +357,7 @@ public:
   const sockaddr*     socket_address() const override;
 
   size_t              received_size() const { return m_receive_queue.size(); }
-  bool                is_unclaimed() const { return m_unclaimed; }
+  bool                is_ended() const      { return m_socket == nullptr || m_eof || m_error != 0; }
   void                set_claimed();
 
   // From libutp. None of them calls back into libutp or the owner of the stream.
@@ -384,8 +389,9 @@ private:
   size_t                m_index;
   int                   m_error{};
   bool                  m_eof{};
-  // Incoming and not handed over yet: the peer has not proven its address with data of its own.
+  // Incoming, and the peer has not proven its address with data of its own yet.
   bool                  m_unclaimed;
+  std::chrono::microseconds m_arrived{this_thread::cached_time()};
 };
 
 //
@@ -406,7 +412,7 @@ UtpStream::UtpStream(UtpManager::Internal* manager, utp_socket* socket, const so
   manager->streams.push_back(this);
 
   if (m_unclaimed)
-    manager->unclaimed_count++;
+    manager->unclaimed_streams.push_back(this);
 }
 
 UtpStream::~UtpStream() {
@@ -423,8 +429,10 @@ UtpStream::~UtpStream() {
 
 void
 UtpStream::set_claimed() {
+  auto& unclaimed_streams = m_manager->unclaimed_streams;
+
   m_unclaimed = false;
-  m_manager->unclaimed_count--;
+  unclaimed_streams.erase(std::find(unclaimed_streams.begin(), unclaimed_streams.end(), this));
 }
 
 const sockaddr*
@@ -1389,8 +1397,6 @@ UtpManager::Internal::destroy_context() {
   this_thread::scheduler()->erase(&task_timer);
   this_thread::scheduler()->erase(&task_absent);
 
-  streams_to_hand_over.clear();
-
   // Says goodbye on the open sockets; the owners of the streams see ECONNABORTED and close them.
   for (auto* stream : std::vector<UtpStream*>(streams)) {
     if (stream->m_unclaimed) {
@@ -1440,6 +1446,10 @@ UtpManager::Internal::process_packet(const uint8_t* data, size_t length, const s
     refuse(sa, data);
   else if (last_answer == UtpAcceptPolicy::answer::hold)
     accept_policy.hold(sa, data, length, received != 0 ? received : clock_microseconds(CLOCK_MONOTONIC));
+
+  // The peer of the oldest one had the most time to answer.
+  if (unclaimed_streams.size() > max_unclaimed_streams)
+    unclaimed_streams.front()->close();
 }
 
 void
@@ -1470,7 +1480,7 @@ UtpManager::Internal::answer_request(const sockaddr* sa) {
     LT_LOG("request refused, tcp comes first : %s", sa_pretty_str(sa).c_str());
     schedule_absent_timer();
 
-  } else if (unclaimed_count >= max_unclaimed_streams || !runtime::socket_manager()->can_open_socket(runtime::category_generic)) {
+  } else if (!runtime::socket_manager()->can_open_socket(runtime::category_generic)) {
     LT_LOG("request refused, no room for another connection : %s", sa_pretty_str(sa).c_str());
     stats.refused_no_room++;
 
@@ -1516,13 +1526,10 @@ UtpManager::Internal::receive_absent_timer() {
 // of requests with forged addresses takes no place from real peers.
 void
 UtpManager::Internal::hand_over_streams() {
-  for (size_t i = 0; i != streams_to_hand_over.size(); ++i) {
-    auto* stream    = streams_to_hand_over[i];
+  for (auto* stream : std::exchange(streams_to_hand_over, {})) {
     auto  fd        = stream->file_descriptor();
     auto  sa        = sa_copy(stream->peer_address());
     auto  handshake = std::make_unique<Handshake>();
-
-    stream->set_claimed();
 
     auto open_func = [&]() {
         manager->m_slot_accepted(handshake, fd, sa.get());
@@ -1545,8 +1552,15 @@ UtpManager::Internal::hand_over_streams() {
 
     runtime::socket_manager()->open_event_or_cleanup(handshake.get(), runtime::category_generic, open_func, cleanup_func);
   }
+}
 
-  streams_to_hand_over.clear();
+void
+UtpManager::Internal::close_silent_streams() {
+  auto arrived_before = this_thread::cached_time() - unclaimed_time_limit;
+
+  for (auto* stream : std::vector<UtpStream*>(unclaimed_streams))
+    if (stream->is_ended() || stream->m_arrived <= arrived_before)
+      stream->close();
 }
 
 void
@@ -1590,6 +1604,8 @@ UtpManager::Internal::receive_timer() {
     HeldClock clock(context, clock_microseconds(CLOCK_MONOTONIC));
     utp_check_timeouts(context);
   }
+
+  close_silent_streams();
 
   // A stream that has nothing more to send does not hear of the last acknowledgements.
   for (auto* stream : streams)
@@ -1644,7 +1660,8 @@ UtpManager::Internal::on_read(utp_callback_arguments* args) {
     return 0;
 
   // libutp says nothing when the first data makes an incoming stream writable.
-  if (stream->m_unclaimed && stream->m_receive_queue.empty()) {
+  if (stream->m_unclaimed) {
+    stream->set_claimed();
     internal_of(args)->streams_to_hand_over.push_back(stream);
     stream->receive_connected();
   }
