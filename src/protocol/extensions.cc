@@ -182,29 +182,35 @@ ProtocolExtension::generate_ut_pex_message(const PEXList& added, const PEXList& 
     return DataBuffer();
 
   int added_len   = added.size() * 6;
+  int flags_len   = added.size();
   int removed_len = removed.size() * 6;
+  int max_len     = 64 + added_len + flags_len + removed_len;
 
-  // Manually create bencoded map { "added" => added, "dropped" => dropped }
-  auto buffer = new char[32 + added_len + removed_len];
+  // Manually create bencoded map { "added" => added, "added.f" => flags, "dropped" => dropped }
+  auto buffer = new char[max_len];
   auto end = buffer;
 
+  auto write_addresses = [&end](const PEXList& peers) {
+    for (const auto& peer : peers) {
+      memcpy(end, peer.address.c_str(), 6);
+      end += 6;
+    }
+  };
+
   end += sprintf(end, "d5:added%d:", added_len);
+  write_addresses(added);
 
-  if (!added.empty())
-    memcpy(end, added.begin()->c_str(), added_len);
+  end += sprintf(end, "7:added.f%d:", flags_len);
 
-  end += added_len;
+  for (const auto& peer : added)
+    *end++ = peer.flags;
 
   end += sprintf(end, "7:dropped%d:", removed_len);
-
-  if (!removed.empty())
-    memcpy(end, removed.begin()->c_str(), removed_len);
-
-  end += removed_len;
+  write_addresses(removed);
 
   *end++ = 'e';
 
-  if (end - buffer > 32 + added_len + removed_len)
+  if (end - buffer > max_len)
     throw internal_error("ProtocolExtension::ut_pex_message wrote beyond buffer.");
 
   return DataBuffer(buffer, end);
