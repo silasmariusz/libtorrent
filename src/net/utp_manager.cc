@@ -63,6 +63,7 @@ namespace torrent::net {
 namespace {
 
 constexpr auto     timer_interval          = 50ms;
+constexpr auto     device_queue_wait       = 1ms;
 constexpr int      udp_send_buffer_size    = 4 << 20;
 constexpr int      udp_receive_buffer_size = 16 << 20;
 
@@ -169,7 +170,7 @@ public:
   static constexpr size_t       segments_max_size = 65000;
   static constexpr unsigned int parts_max         = 1024;       // UIO_MAXIOV
 
-  UtpSocket(UtpManager::Internal* manager) : m_manager(manager) {}
+  UtpSocket(UtpManager::Internal* manager);
   ~UtpSocket() override { close(); }
 
   const char*         type_name() const override { return "utp"; }
@@ -215,6 +216,7 @@ private:
     uint32_t          part_count;
     UtpStream*        stream;
     bool              dont_fragment;
+    bool              is_stamped;
     uint32_t          hash;
     int32_t           next_packet;
     sockaddr_in6      address;
@@ -248,6 +250,7 @@ private:
   void                clear_queue();
   void                compact_queue();
   void                keep_unsent_messages(size_t first_message);
+  void                send_again();
 
   socklen_t           address_length() const { return is_inet6() ? sizeof(sockaddr_in6) : sizeof(sockaddr_in); }
 
@@ -259,6 +262,7 @@ private:
   uint64_t                   m_segmented_after{};
   bool                       m_blocked{};
   bool                       m_must_rejoin_poll{};
+  system::SchedulerEntry     m_task_send_again;
   int64_t                    m_clock_offset{};
   uint64_t                   m_last_arrival{};
 
@@ -612,6 +616,10 @@ UtpStream::log_statistics() const {
 // UtpSocket:
 //
 
+UtpSocket::UtpSocket(UtpManager::Internal* manager) : m_manager(manager) {
+  m_task_send_again.slot() = [this]() { send_again(); };
+}
+
 bool
 UtpSocket::open(const sockaddr* bind_address, const std::string& device_name, uint16_t port, bool v6only) {
   fd_flags open_flags = fd_flag_datagram | fd_flag_nonblock;
@@ -697,6 +705,8 @@ UtpSocket::close() {
       fd_close_and_clear(file_descriptor_ref());
     });
 
+  this_thread::scheduler()->erase(&m_task_send_again);
+
   clear_queue();
   release_streams();
   m_unsent_packets.clear();
@@ -728,6 +738,7 @@ UtpSocket::push(const uint8_t* data, size_t length, const sockaddr* sa, bool don
   packet.length        = packet_length;
   packet.first_part    = m_payload_parts.size();
   packet.dont_fragment = dont_fragment;
+  packet.is_stamped    = m_blocked;
 
   if (payload.length != 0) {
     payload.stream->m_send_queue.find(payload.offset, payload.length, m_payload_parts);
@@ -827,13 +838,14 @@ UtpSocket::forget(UtpStream* stream) {
 
 // The peer takes the delay of the path from the time in the header. libutp put it there when it made the packet, and the
 // rest of the loop's turn has passed since: time spent here must not look like a queue in the network, or both sides slow
-// down for it.
+// down for it. What waits here because the kernel took no more is in such a queue, so those packets keep their time.
 void
 UtpSocket::stamp_packets() {
   uint32_t now = htonl(static_cast<uint32_t>(clock_microseconds(CLOCK_MONOTONIC)));
 
-  for (const auto& packet : m_packets)
-    std::memcpy(m_send_buffer.get() + packet.buffer_offset + utp_timestamp_offset, &now, sizeof(now));
+  for (auto& packet : m_packets)
+    if (!std::exchange(packet.is_stamped, true))
+      std::memcpy(m_send_buffer.get() + packet.buffer_offset + utp_timestamp_offset, &now, sizeof(now));
 }
 
 // What the kernel granted, its own overhead included.
@@ -984,8 +996,16 @@ UtpSocket::flush() {
     if (errno == EINTR)
       continue;
 
-    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS) {
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
       keep_unsent_messages(position);
+      this_thread::poll()->insert_write(this);
+      return;
+    }
+
+    // The queue of the network device is full. The socket itself has room and would be reported as ready at once.
+    if (errno == ENOBUFS) {
+      keep_unsent_messages(position);
+      this_thread::scheduler()->wait_for(&m_task_send_again, device_queue_wait);
       return;
     }
 
@@ -1165,7 +1185,7 @@ UtpSocket::report_error(const UnsentPacket& packet) {
   utp_process_icmp(m_manager->context, &report);
 }
 
-// The kernel's send buffer is full: the rest waits for event_write().
+// The kernel takes no more now: the rest waits for send_again().
 void
 UtpSocket::keep_unsent_messages(size_t position) {
   std::vector<Packet> kept;
@@ -1178,16 +1198,19 @@ UtpSocket::keep_unsent_messages(size_t position) {
   m_blocked = true;
 
   compact_queue();
+}
 
-  this_thread::poll()->insert_write(this);
+void
+UtpSocket::send_again() {
+  m_blocked = false;
+  flush();
 }
 
 void
 UtpSocket::event_write() {
   this_thread::poll()->remove_write(this);
 
-  m_blocked = false;
-  flush();
+  send_again();
 }
 
 void
@@ -1318,7 +1341,7 @@ UtpSocket::rejoin_poll() {
 
   this_thread::poll()->insert_read(this);
 
-  if (m_blocked)
+  if (m_blocked && !m_task_send_again.is_scheduled())
     this_thread::poll()->insert_write(this);
 }
 
