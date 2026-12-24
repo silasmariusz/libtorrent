@@ -85,8 +85,17 @@
 #define MAX_WINDOW_DECAY 100 // ms
 
 #define REORDER_BUFFER_SIZE 32
-#define REORDER_BUFFER_MAX_SIZE 1024
-#define OUTGOING_BUFFER_MAX_SIZE 1024
+// The most packets held after a missing one, and the most in flight. A connection moves at most one
+// flight per round trip: 16384 packets of 1400 bytes at 200 ms are 109 MiB/s, 1024 were 7. A power
+// of two, and under half of the sequence numbers, so an old packet is told from a new one.
+#define REORDER_BUFFER_MAX_SIZE 16384
+#define OUTGOING_BUFFER_MAX_SIZE 16384
+// A receiver drops the packets it has no slot for. Every libutp has at least this many slots,
+// whatever its window.
+#define PACKETS_ANY_PEER_HOLDS 1024
+// Past that, take one slot for this many bytes of the largest window the peer has advertised, which is
+// how libtorrent-rasterbar sizes its own (utp_stream.cpp, max_packets_reorder).
+#define PEER_WINDOW_PER_PACKET 1100
 
 #define PACKET_SIZE 1435
 
@@ -348,10 +357,11 @@ static constexpr size_t POOLED_PACKET_SIZE = offsetof(OutgoingPacket, data) + PO
 static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof(PacketFormatV1);
 
 // The least payload bytes a socket may hold in the reorder buffer, whatever its opt_rcvbuf:
-// all REORDER_BUFFER_MAX_SIZE - 1 (1023) slots of Ethernet-sized packets, 1,485,396 bytes.
+// PACKETS_ANY_PEER_HOLDS - 1 (1023) slots of Ethernet-sized packets, 1,485,396 bytes. The slots past
+// those are for a socket with a larger opt_rcvbuf.
 // A sender stops counting SACKed packets toward cur_window, and get_rcv_window() does not
 // subtract held bytes, so while a hole persists a well-behaved sender can fill every slot.
-static constexpr size_t REORDER_BUFFER_MIN_CAP = (REORDER_BUFFER_MAX_SIZE - 1) * REORDER_MAX_PACKET_PAYLOAD;
+static constexpr size_t REORDER_BUFFER_MIN_CAP = (PACKETS_ANY_PEER_HOLDS - 1) * REORDER_MAX_PACKET_PAYLOAD;
 
 // Sentinel stored in inbuf when a packet's sequence number is tracked without holding its
 // payload (zero-byte packets, and any packet held in CS_FIN_SENT). Its value is 0 so
@@ -672,6 +682,8 @@ struct UTPSocket {
 
 	// max receive window for other end, in bytes
 	size_t max_window_user;
+	// the largest window it has advertised: its receive buffer when empty
+	size_t largest_peer_window;
 	// seq_nr and ack_nr of the packet max_window_user came from
 	uint16 window_seq_nr;
 	uint16 window_ack_nr;
@@ -1069,6 +1081,12 @@ struct UTPSocket {
 	// the values in an array on the stack, and GCC then keeps is_full() out of line.
 	// NOLINTNEXTLINE(modernize-min-max-use-initializer-list)
 	size_t max_send() const { return std::min(std::min(max_window, opt_sndbuf), max_window_user); }
+	// The most packets in flight, the FIN's included: no more than the peer can hold after a loss
+	[[nodiscard]] size_t max_packets_in_flight() const noexcept
+	{
+		return std::clamp<size_t>(largest_peer_window / PEER_WINDOW_PER_PACKET,
+			PACKETS_ANY_PEER_HOLDS, OUTGOING_BUFFER_MAX_SIZE);
+	}
 	// The smoothed round trip time in ms, rounded, for the RTO and the logs
 	[[nodiscard]] uint rtt_ms() const noexcept { return (uint)((rtt_us + 500) / 1000); }
 	[[nodiscard]] bool answers_last_send(const OutgoingPacket *pkt, uint64 now, uint32 peer_time, uint32 peer_reply_micro) const noexcept;
@@ -1550,10 +1568,10 @@ bool UTPSocket::is_full(int bytes, bool resend)
 	size_t const max_send = this->max_send();
 
 	// subtract one to save space for the FIN packet
-	if (cur_window_packets >= OUTGOING_BUFFER_MAX_SIZE - 1) {
+	if (cur_window_packets >= max_packets_in_flight() - 1) {
 
 		#if UTP_DEBUG_LOGGING
-		log(UTP_LOG_DEBUG, "is_full:false cur_window_packets:%d MAX:%d", cur_window_packets, OUTGOING_BUFFER_MAX_SIZE - 1);
+		log(UTP_LOG_DEBUG, "is_full:false cur_window_packets:%d MAX:%d", cur_window_packets, (int)max_packets_in_flight() - 1);
 		#endif
 
 		last_maxed_out_window = ctx->current_ms;
@@ -3674,6 +3692,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 				&& (pk_seq_nr != conn->window_seq_nr || newer_ack);
 		if (current) {
 			conn->max_window_user = pf1->windowsize;
+			conn->largest_peer_window = std::max(conn->largest_peer_window, conn->max_window_user);
 			conn->window_seq_nr = pk_seq_nr;
 			if (!keepalive)
 				conn->window_ack_nr = pk_ack_nr;
@@ -4019,19 +4038,6 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
 			return 0;
 		}
 
-		// if the sequence number is entirely off the expected
-		// one, just drop it. We can't allocate buffer space in
-		// the inbuf entirely based on untrusted input
-		if (seqnr > 0x3ff) {
-
-			#if UTP_DEBUG_LOGGING
-			conn->log(UTP_LOG_DEBUG, "Got an invalid packet sequence number, too far off "
-				"reorder_count:%u len:%u (rb:%u)",
-				conn->reorder_count, (uint)(packet_end - data), (uint)utp_call_get_read_buffer_size(conn->ctx, conn));
-			#endif
-			return 0;
-		}
-
 		// we need to grow the circle buffer before we
 		// check if the packet is already in here, so that
 		// we don't end up looking at an older packet (since
@@ -4308,6 +4314,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
 	conn->seq_nr				= 1;
 	conn->ack_nr				= 0;
 	conn->max_window_user		= 255 * PACKET_SIZE;
+	conn->largest_peer_window	= 0;
 	conn->window_seq_nr			= 0;
 	conn->window_ack_nr			= 0;
 	conn->first_unreportable_seq_nr	= 0;
@@ -5186,7 +5193,7 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
 			const size_t room = (conn->max_send() - conn->cur_window) / packet_size;
 			// is_full() counts written packets, so flush_packets() does not send the packet
 			// that takes the last slot. Leave that packet to a pass of its own.
-			const size_t slots = OUTGOING_BUFFER_MAX_SIZE - 2 - conn->cur_window_packets;
+			const size_t slots = conn->max_packets_in_flight() - 2 - conn->cur_window_packets;
 			// NOLINTNEXTLINE(modernize-min-max-use-initializer-list): see max_send()
 			packets = std::max<size_t>(1, std::min(std::min(bytes / packet_size, room), slots));
 		}
