@@ -116,6 +116,8 @@ private:
 
   void                find_node_next(DhtTransactionSearch* t);
 
+  bool                is_reached_over_utp_alone() const;
+
   std::shared_ptr<DhtMessage> create_query(transaction_itr itr, int tx_id);
 
   void                create_response(const DhtMessage& req, const sockaddr* sa, DhtMessage& reply);

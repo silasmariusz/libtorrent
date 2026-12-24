@@ -35,6 +35,7 @@ class DhtTransactionAnnouncePeer;
 // Possible bencode keys in a DHT message.
 enum dht_keys {
   key_a_id,
+  key_a_implied_port,
   key_a_infoHash,
   key_a_port,
   key_a_target,

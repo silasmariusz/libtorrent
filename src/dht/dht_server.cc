@@ -10,12 +10,14 @@
 #include "dht/dht_router.h"
 #include "dht/dht_transaction.h"
 #include "dht/transactions/dht_announce.h"
+#include "net/utp_manager.h"
 #include "torrent/exceptions.h"
 #include "torrent/object.h"
 #include "torrent/object_static_map.h"
 #include "torrent/object_stream.h"
 #include "torrent/ext/algorithm.h"
 #include "torrent/net/socket_address.h"
+#include "torrent/runtime/network_manager.h"
 #include "torrent/runtime/runtime.h"
 #include "torrent/utils/string_manip.h"
 #include "torrent/utils/log.h"
@@ -36,11 +38,12 @@ namespace torrent {
 // See torrent/object_static_map.h for how this works.
 template <>
 const DhtMessage::key_list_type DhtMessage::base_type::keys = {
-  { key_a_id,       "a::id*S" },
-  { key_a_infoHash, "a::info_hash*S" },
-  { key_a_port,     "a::port", },
-  { key_a_target,   "a::target*S" },
-  { key_a_token,    "a::token*S" },
+  { key_a_id,           "a::id*S" },
+  { key_a_implied_port, "a::implied_port" },
+  { key_a_infoHash,     "a::info_hash*S" },
+  { key_a_port,         "a::port", },
+  { key_a_target,       "a::target*S" },
+  { key_a_token,        "a::token*S" },
 
   { key_e_0,        "e[]*" },
   { key_e_1,        "e[]*" },
@@ -318,10 +321,13 @@ DhtServer::create_announce_peer_response(const DhtMessage& req, const sockaddr* 
   if (!m_router->token_valid(req[key_a_token].as_raw_string(), sa))
     throw dht::dht_error(dht_error_protocol, "Token invalid.");
 
-  if (!req[key_a_port].is_value())
+  // The peer does not know the port that its router gave it, and the source of the packet shows it (BEP 5).
+  bool is_port_implied = req[key_a_implied_port].is_value() && req[key_a_implied_port].as_value() != 0;
+
+  if (!is_port_implied && !req[key_a_port].is_value())
     throw dht::dht_error(dht_error_protocol, "Port missing.");
 
-  auto port = req[key_a_port].as_value();
+  auto port = is_port_implied ? sa_port(sa) : req[key_a_port].as_value();
 
   if (port <= 0 || port > 65535)
     throw dht::dht_error(dht_error_protocol, "Port invalid.");
@@ -654,6 +660,13 @@ DhtServer::find_node_next(DhtTransactionSearch* transaction) {
   announce->update_status();
 }
 
+// Behind a router that forwards no port, peers can only answer to the port the router gave our UDP socket. uTP listens on
+// that socket when the DHT shares it. The listen port stays the better address while TCP connections arrive there.
+bool
+DhtServer::is_reached_over_utp_alone() const {
+  return m_udp_router.is_shared() && !runtime::network_manager()->utp_manager()->is_tcp_port_open(m_router->family());
+}
+
 std::shared_ptr<DhtMessage>
 DhtServer::create_query(transaction_itr itr, int tx_id) {
   if (itr->second->id() == m_router->id())
@@ -693,6 +706,10 @@ DhtServer::create_query(transaction_itr itr, int tx_id) {
       query[key_a_infoHash] = transaction->as_announce_peer()->info_hash().str();
       query[key_a_token]    = transaction->as_announce_peer()->token().as_string();
       query[key_a_port]     = runtime::listen_port();
+
+      if (is_reached_over_utp_alone())
+        query[key_a_implied_port] = 1;
+
       break;
   }
 
