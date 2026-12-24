@@ -8,6 +8,9 @@
 // refused once the TCP connection is there, and accepted when the moment is over. Waiting for the client to repeat it
 // would not do, because qBittorrent and Deluge send a request only once and give up after three seconds.
 //
+// A peer that is dialling us at this moment because a third one told both ends to (BEP 55) is accepted at once: its
+// router lets nothing in but the answer.
+//
 // Addresses are compared without the port: a TCP connection comes from another port than the uTP requests. An IPv4
 // address inside IPv6 is the same as the plain one.
 
@@ -38,6 +41,10 @@ public:
   static constexpr size_t       max_remembered       = 4096;
   static constexpr size_t       max_held             = 1024;
 
+  // The message to the other end takes the way over the third peer, and a request is repeated after three seconds.
+  static constexpr time_type    expect_time          = std::chrono::seconds(20);
+  static constexpr size_t       max_expected         = 256;
+
   // When this many refused peers in a row stay away and no TCP connection arrives at all, the TCP port is closed from
   // the outside and there is nothing to wait for.
   static constexpr unsigned int tcp_is_closed_count  = 8;
@@ -61,6 +68,9 @@ public:
   };
 
   answer                   answer_request(const sockaddr* address, time_type now);
+
+  // The peer is about to connect over uTP and has no other way.
+  void                     expect(const sockaddr* address, time_type now);
 
   // Keeps a request until a TCP connection comes from the address or the wait is over. 'received' is handed back as it is.
   void                     hold(const sockaddr* address, const uint8_t* packet, size_t length, uint64_t received);
@@ -105,6 +115,9 @@ private:
   // In the order of time. Every peer is in m_refusals until it is forgotten, and in m_waiting until its wait is over.
   std::deque<Refusal>      m_refusals;
   std::deque<Refusal>      m_waiting;
+
+  // Until when a request is expected.
+  std::map<socket_address_key, time_type> m_expected;
 
   size_t                   m_held_count{};
   unsigned int             m_absent_in_a_row{};

@@ -169,4 +169,31 @@ test_utp_accept_policy::test_flood_is_bounded() {
   CPPUNIT_ASSERT_EQUAL(size_t{0}, policy.held_count());
 }
 
+void
+test_utp_accept_policy::test_expected_peer_is_accepted() {
+  policy_type policy;
+
+  // A router may have given the peer another port than the one it was announced with.
+  policy.expect(address("10.0.0.1", 6881).get(), 1s);
+  CPPUNIT_ASSERT(policy.answer_request(address("10.0.0.1", 7000).get(), 2s) == answer::accept);
+  CPPUNIT_ASSERT(policy.answer_request(address("10.0.0.2", 6881).get(), 2s) == answer::refuse);
+
+  // The refusal before it does not count, and the one after it is a first one.
+  policy.expect(address("10.0.0.2", 6881).get(), 2s);
+  CPPUNIT_ASSERT(policy.answer_request(address("10.0.0.2", 6881).get(), 2s) == answer::accept);
+  CPPUNIT_ASSERT(policy.answer_request(address("10.0.0.1", 6881).get(), 1s + policy_type::expect_time) == answer::refuse);
+
+  // The places are free again when their time is over.
+  for (unsigned int i = 0; i != 2 * policy_type::max_expected; ++i)
+    policy.expect(address(i).get(), 1min);
+
+  auto last = address(2 * policy_type::max_expected - 1);
+
+  CPPUNIT_ASSERT(policy.answer_request(address(0).get(), 1min) == answer::accept);
+  CPPUNIT_ASSERT(policy.answer_request(last.get(), 1min) == answer::refuse);
+
+  policy.expect(last.get(), 1min + policy_type::expect_time);
+  CPPUNIT_ASSERT(policy.answer_request(last.get(), 1min + policy_type::expect_time) == answer::accept);
+}
+
 #endif

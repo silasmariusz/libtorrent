@@ -13,6 +13,7 @@ class test_utp_accept_policy : public test_fixture {
   CPPUNIT_TEST(test_tcp_is_closed);
   CPPUNIT_TEST(test_peer_is_forgotten);
   CPPUNIT_TEST(test_flood_is_bounded);
+  CPPUNIT_TEST(test_expected_peer_is_accepted);
 
   CPPUNIT_TEST_SUITE_END();
 
@@ -24,6 +25,7 @@ public:
   static void test_tcp_is_closed();
   static void test_peer_is_forgotten();
   static void test_flood_is_bounded();
+  static void test_expected_peer_is_accepted();
 };
 
 #endif
