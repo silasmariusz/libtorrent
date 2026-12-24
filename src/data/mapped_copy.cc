@@ -5,6 +5,7 @@
 #include <csetjmp>
 #include <csignal>
 #include <cstring>
+#include <mutex>
 
 namespace {
 thread_local sigjmp_buf            jmp_disk_full;
@@ -28,41 +29,39 @@ bus_handler(int signum, siginfo_t*, void*) {
   siglongjmp(jmp_disk_full, 1);
 }
 
-class bus_handler_guard {
-public:
-  bus_handler_guard() {
-    struct sigaction sa{};
-
-    sa.sa_sigaction = &bus_handler;
-    sa.sa_flags = SA_SIGINFO;
-    sigfillset(&sa.sa_mask);
-
-    sigaction(SIGBUS, &sa, &m_oldact);
-
-    if ((m_oldact.sa_flags & SA_SIGINFO) == 0 || m_oldact.sa_sigaction != &bus_handler)
-      bus_handler_oldact = m_oldact;
-  }
-
-  ~bus_handler_guard() {
-    jmp_disk_full_armed = 0;
-    sigaction(SIGBUS, &m_oldact, nullptr);
-  }
-
-  bus_handler_guard(const bus_handler_guard&) = delete;
-  bus_handler_guard& operator=(const bus_handler_guard&) = delete;
-
-private:
-  struct sigaction m_oldact;
-};
+std::mutex   bus_handler_mutex;
+unsigned int bus_handler_guards;
 } // namespace
 
 namespace torrent {
 
+MappedCopyGuard::MappedCopyGuard() {
+  std::scoped_lock lock(bus_handler_mutex);
+
+  if (bus_handler_guards++ != 0)
+    return;
+
+  struct sigaction sa{};
+
+  sa.sa_sigaction = &bus_handler;
+  sa.sa_flags     = SA_SIGINFO | SA_NODEFER;
+
+  sigaction(SIGBUS, &sa, &bus_handler_oldact);
+}
+
+MappedCopyGuard::~MappedCopyGuard() {
+  std::scoped_lock lock(bus_handler_mutex);
+
+  if (--bus_handler_guards == 0)
+    sigaction(SIGBUS, &bus_handler_oldact, nullptr);
+}
+
 bool
 copy_mapped_memory(void* output, const void* input, size_t length) {
-  bus_handler_guard guard;
+  MappedCopyGuard guard;
 
-  if (sigsetjmp(jmp_disk_full, 1) != 0)
+  // The handler blocks no signals, so there is no mask to save.
+  if (sigsetjmp(jmp_disk_full, 0) != 0)
     return false;
 
   jmp_disk_full_armed = 1;

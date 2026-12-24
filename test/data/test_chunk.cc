@@ -12,6 +12,7 @@
 
 #include "data/chunk.h"
 #include "data/chunk_part.h"
+#include "data/mapped_copy.h"
 #include "data/memory_chunk.h"
 #include "torrent/exceptions.h"
 
@@ -68,6 +69,15 @@ is_blocked(int signum) {
   return sigismember(&current, signum) == 1;
 }
 
+auto
+bus_error_handler() {
+  struct sigaction current;
+
+  sigaction(SIGBUS, nullptr, &current);
+
+  return current.sa_sigaction;
+}
+
 } // namespace
 
 // 'position + length' is computed in uint32_t, so a range that wraps compares
@@ -98,9 +108,8 @@ test_chunk::test_buffer_rejects_wrapping_range() {
   chunk.clear();
 }
 
-// The SIGBUS handler is installed with a full sa_mask, so the whole signal set
-// is blocked while it runs. Leaving the handler with a non-signal jump does not
-// restore the mask, and the thread stays unable to receive signals afterwards.
+// The handler of SIGBUS is left with a jump that does not restore the signal mask.
+// A signal that is blocked while the handler runs would stay blocked in the thread.
 void
 test_chunk::test_from_buffer_bus_error_keeps_signal_mask() {
   auto* memory = map_without_backing_store();
@@ -122,4 +131,27 @@ test_chunk::test_from_buffer_bus_error_keeps_signal_mask() {
   CPPUNIT_ASSERT(!is_blocked(SIGTERM));
 
   chunk.clear();
+}
+
+void
+test_chunk::test_bus_errors_inside_one_guard() {
+  auto* memory      = map_without_backing_store();
+  auto  old_handler = bus_error_handler();
+  char  buffer[chunk_length]{};
+
+  {
+    torrent::MappedCopyGuard guard;
+    auto                     handler = bus_error_handler();
+
+    CPPUNIT_ASSERT(handler != old_handler);
+
+    for (int i = 0; i != 2; ++i) {
+      CPPUNIT_ASSERT(!torrent::copy_mapped_memory(memory, buffer, chunk_length));
+      CPPUNIT_ASSERT(bus_error_handler() == handler);
+    }
+  }
+
+  CPPUNIT_ASSERT(bus_error_handler() == old_handler);
+
+  munmap(memory, chunk_length);
 }

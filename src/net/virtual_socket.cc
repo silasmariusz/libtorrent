@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "data/mapped_copy.h"
 #include "torrent/exceptions.h"
 #include "torrent/system/event.h"
 #include "torrent/system/thread.h"
@@ -100,6 +101,12 @@ VirtualSocket::process_ready() {
   auto&        ready = t_sockets.ready;
   auto         last  = ready.size();
   unsigned int count{};
+
+  if (last == 0)
+    return 0;
+
+  // Each peer copies what it received to the mapped files.
+  MappedCopyGuard guard;
 
   for (size_t i = 0; i != last; ++i) {
     if (ready[i] == nullptr)
