@@ -34,7 +34,7 @@ closes TCP between the two sides instead). BINARY is a name given to `setup` or 
 
 ```mermaid
 flowchart LR
-  subgraph unit["Test unit, one container without a network"]
+  subgraph unit["HOST, one container without a network"]
     subgraph seed["Namespace seed"]
       tracker["Tracker"]
       peers["Generated peers<br/>198.18.0.1 … one address each<br/>or one seeding client"]
