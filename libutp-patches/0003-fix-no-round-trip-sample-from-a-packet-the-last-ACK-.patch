@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Wed, 23 Dec 2026 18:49:49 +0000
+Subject: [PATCH] fix: no round trip sample from a packet the last ACK could
+ not report
+
+An ACK reports on 993 packets from the first missing one, and up to 1023
+can be in flight. The peer holds the rest without a way to say so until
+a hole closes. Each of them then gave a round trip sample as long as the
+recovery, and the timeout grew with it: up to 57 s of round trip
+estimate in a simulation of 1 Gbit/s and 100 ms.
+
+Take a sample only from a packet that the ACK before this one could have
+reported. The next packets give samples again.
+
+BEP 29 takes one from every packet sent once. These samples measure how
+long the hole was open, not the path. The other way, a flight no longer
+than an ACK's reach, costs throughput on a path without loss and rules
+out a larger flight.
+
+Simulated, 40 MB with 40 adjacent packets lost three times each, 5 MiB
+buffers: 282 s before, 20 s after.
+---
+ src/utp_internal.cpp                        |  15 ++-
+ tests/unit/test_round_trip_past_ack_reach.c | 105 ++++++++++++++++++++
+ 2 files changed, 118 insertions(+), 2 deletions(-)
+ create mode 100644 tests/unit/test_round_trip_past_ack_reach.c
+
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index 37c2668..a1b090b 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -251,6 +251,9 @@ static const byte UTP_EXT_PADDING = 255;
+ static constexpr size_t SACK_MAX_BYTES = 124;
+ static_assert(SACK_MAX_BYTES % 4 == 0 && SACK_MAX_BYTES <= 255, "a multiple of 4 that fits the length byte");
+ 
++// The packets an ACK can report on, from the first missing one: that one, and one for each bit.
++static constexpr int ACK_REACH_PACKETS = int(SACK_MAX_BYTES) * 8 + 1;
++
+ struct PACKED_ATTRIBUTE PacketFormatAckV1 {
+ 	PacketFormatV1 pf;
+ 	byte ext_next;
+@@ -672,6 +675,9 @@ struct UTPSocket {
+ 	// seq_nr and ack_nr of the packet max_window_user came from
+ 	uint16 window_seq_nr;
+ 	uint16 window_ack_nr;
++	// The first packet past what the peer's last ACK could report on. It may have arrived long before
++	// the next ACK reports it, so it gives no round trip sample then.
++	uint16 first_unreportable_seq_nr;
+ 	// the peer's timestamp of the packet max_window_user came from
+ 	uint32 window_usec;
+ 	CONN_STATE state;
+@@ -2659,8 +2665,11 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
+ 		mtu_log("ACK");
+ 	}
+ 
+-	// if we never re-sent the packet, update the RTT estimate
+-	if (pkt->transmissions == 1) {
++	// If we never re-sent the packet, update the RTT estimate. A packet that was past the reach of the
++	// ACK before this one waited at the peer for a hole to close: its round trip would be as long as the
++	// recovery, and so would the timeout.
++	const bool was_reportable = ((first_unreportable_seq_nr - 1 - seq) & ACK_NR_MASK) < 0x8000;
++	if (pkt->transmissions == 1 && was_reportable) {
+ 		// Estimate the round trip time. A UTP_GET_MICROSECONDS that steps back
+ 		// (or an earlier arrival time) gives no sample.
+ 		if (now >= pkt->time_sent) {
+@@ -3369,6 +3378,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 
+ 	// this happens when we receive an old ack nr
+ 	if (acks > conn->cur_window_packets) acks = 0;
++	conn->first_unreportable_seq_nr = conn->seq_nr - conn->cur_window_packets + ACK_REACH_PACKETS;
+ 
+ 	// figure out how many bytes were acked
+ 	size_t acked_bytes = 0;
+@@ -4300,6 +4310,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
+ 	conn->max_window_user		= 255 * PACKET_SIZE;
+ 	conn->window_seq_nr			= 0;
+ 	conn->window_ack_nr			= 0;
++	conn->first_unreportable_seq_nr	= 0;
+ 	conn->window_usec			= 0;
+ 	conn->cur_window_packets	= 0;
+ 	conn->flush_from			= conn->seq_nr;
+diff --git a/tests/unit/test_round_trip_past_ack_reach.c b/tests/unit/test_round_trip_past_ack_reach.c
+new file mode 100644
+index 0000000..aec60f3
+--- /dev/null
++++ b/tests/unit/test_round_trip_past_ack_reach.c
+@@ -0,0 +1,105 @@
++/*
++ * A selective ACK reports on 993 packets: the first missing one and 992 after it. The peer cannot report
++ * a packet past them when it arrives, only once a hole before it closes. That ACK gives no round trip
++ * sample for it, or the round trip, and with it the timeout, would be as long as the recovery.
++ */
++#include "utp_test.h"
++
++#include <string.h>
++
++enum { SYN_SEQ = 0x3001, UDP_MTU = 600, MASK_BYTES = 124, ACK_REACH = 1 + MASK_BYTES * 8,
++	NORMAL_MS = 20, RECOVERY_MS = 2000, ROUND_TRIPS = 14, NONE = -1 };
++
++// The peer ACKs up to `ack_nr` and selectively ACKs every packet its longest mask reaches but `missing`
++// (an offset from ack_nr, or NONE) and the ones after `last_sent`.
++static void ack_all_but(struct test_conn *c, uint16 ack_nr, int missing, uint16 last_sent)
++{
++	struct test_pkt const p = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
++	byte pkt[TEST_HEADER + 2 + MASK_BYTES];
++	memset(pkt, 0, sizeof pkt);
++	pkt[0] = TEST_ST_STATE << 4 | 1;
++	pkt[1] = 1; // a selective ACK follows the header
++	pkt[2] = (byte)(p.conn_id >> 8);
++	pkt[3] = (byte)p.conn_id;
++	for (int i = 0; i < 4; i++) {
++		pkt[4 + i] = (byte)(p.tv_usec >> (24 - 8 * i));
++		pkt[8 + i] = (byte)(p.reply_micro >> (24 - 8 * i));
++		pkt[12 + i] = (byte)(p.window >> (24 - 8 * i));
++	}
++	pkt[16] = (byte)(p.seq_nr >> 8);
++	pkt[17] = (byte)p.seq_nr;
++	pkt[18] = (byte)(ack_nr >> 8);
++	pkt[19] = (byte)ack_nr;
++	pkt[21] = MASK_BYTES;
++	int const sent_after = (uint16)(last_sent - ack_nr);
++	for (int offset = 2; offset < 2 + MASK_BYTES * 8 && offset <= sent_after; offset++) {
++		if (offset != missing) pkt[22 + (offset - 2) / 8] |= (byte)(1 << ((offset - 2) % 8));
++	}
++	test_receive(c->ctx, c->peer, pkt, sizeof pkt);
++}
++
++static unsigned round_trip_ms(const struct test_conn *c)
++{
++	uint32 rtt_us = 0;
++	(void)utp_get_rtt(c->s, &rtt_us);
++	return rtt_us / 1000;
++}
++
++static void fill_window(struct test_conn *c)
++{
++	while (utp_write(c->s, test_data, sizeof test_data) == (ssize_t)sizeof test_data) {
++	}
++}
++
++// A connection with a full flight, longer than an ACK's reach; the first packet's seq_nr in `first`.
++static struct test_conn full_flight(const struct test_peer *peer, uint16 *first, uint16 *last)
++{
++	struct test_conn c = test_connected(peer, UDP_MTU, NORMAL_MS, SYN_SEQ);
++	uint16 acked = SYN_SEQ;
++	for (int round_trip = 0; ; round_trip++) {
++		fill_window(&c);
++		*first = (uint16)(acked + 1);
++		*last = test_seq_of(test_sent);
++		test_now_ms += NORMAL_MS;
++		if (round_trip == ROUND_TRIPS) break;
++		test_conn_ack(&c, *last);
++		acked = *last;
++	}
++	int const flight = (uint16)(*last - *first + 1);
++	test_expect(flight > ACK_REACH, "%s: %d packets in flight, more than an ACK reports", peer->name, flight);
++	return c;
++}
++
++static void check_family(const struct test_peer *peer)
++{
++	uint16 first, last;
++
++	// One hole. The ACK that closes it is the first to report the packets past its reach.
++	struct test_conn c = full_flight(peer, &first, &last);
++	ack_all_but(&c, (uint16)(first - 1), NONE, last);
++	test_now_ms += RECOVERY_MS;
++	test_conn_ack(&c, last);
++	test_expect(round_trip_ms(&c) <= NORMAL_MS, "%s: one hole, round trip %u ms", peer->name, round_trip_ms(&c));
++
++	// The next packets give samples again.
++	unsigned const before = round_trip_ms(&c);
++	fill_window(&c);
++	test_now_ms += 10 * NORMAL_MS;
++	test_conn_ack(&c, (uint16)(last + 1));
++	test_expect(round_trip_ms(&c) > before, "%s: sampled again, %u ms, then %u", peer->name, before, round_trip_ms(&c));
++	utp_destroy(c.ctx);
++
++	// Two holes. Closing the first moves the mask, and that selective ACK is the first to report them.
++	enum { SECOND_HOLE = 600 };
++	c = full_flight(peer, &first, &last);
++	ack_all_but(&c, (uint16)(first - 1), 1 + SECOND_HOLE, last);
++	test_now_ms += RECOVERY_MS;
++	ack_all_but(&c, (uint16)(first + SECOND_HOLE - 1), NONE, last);
++	test_expect(round_trip_ms(&c) <= NORMAL_MS, "%s: two holes, round trip %u ms", peer->name, round_trip_ms(&c));
++	utp_destroy(c.ctx);
++}
++
++int main(void)
++{
++	return test_each_family(check_family);
++}

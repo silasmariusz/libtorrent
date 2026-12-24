@@ -1,0 +1,16 @@
+== 500 Mbit/s, 100 ms, 0 % loss
+rtorrent:both:rt-stock       > rtorrent:both:rt-stock       500.0/1 rtt100.0 loss0.0 |  730 MiB  60.00 s    12.2 MiB/s steady    13.2 | cpu s/GiB seed  3.08 leech  4.33 | rss   18  398 | udp 554567 drop 0 tcp 23 resent 0
+rtorrent:both:rt-p3          > rtorrent:both:rt-p3          500.0/1 rtt100.0 loss0.0 |  738 MiB  60.01 s    12.3 MiB/s steady    13.2 | cpu s/GiB seed  3.12 leech  4.28 | rss   18  393 | udp 560769 drop 0 tcp 4 resent 0
+rtorrent:both:rt-ref         > rtorrent:both:rt-ref         500.0/1 rtt100.0 loss0.0 | 1400 MiB  30.86 s    45.4 MiB/s steady    52.8 | cpu s/GiB seed  1.84 leech  2.78 | rss   25 1414 | udp 1063095 drop 0 tcp 4 resent 0
+== 500 Mbit/s, 25 ms, 0 % loss
+rtorrent:both:rt-stock       > rtorrent:both:rt-stock       500.0/1 rtt25.0 loss0.0 | 1400 MiB  30.64 s    45.7 MiB/s steady    50.3 | cpu s/GiB seed  1.86 leech  2.95 | rss   18 1414 | udp 1063107 drop 0 tcp 4 resent 0
+rtorrent:both:rt-p3          > rtorrent:both:rt-p3          500.0/1 rtt25.0 loss0.0 | 1400 MiB  31.00 s    45.2 MiB/s steady    50.2 | cpu s/GiB seed  1.87 leech  2.94 | rss   18 1414 | udp 1063106 drop 0 tcp 4 resent 0
+rtorrent:both:rt-ref         > rtorrent:both:rt-ref         500.0/1 rtt25.0 loss0.0 | 1400 MiB  27.28 s    51.3 MiB/s steady    57.6 | cpu s/GiB seed  1.78 leech  2.69 | rss   26 1414 | udp 1063097 drop 0 tcp 4 resent 0
+== 1000 Mbit/s, 100 ms, 0 % loss
+rtorrent:both:rt-stock       > rtorrent:both:rt-stock       1000.0/1 rtt100.0 loss0.0 |  738 MiB  60.04 s    12.3 MiB/s steady    13.2 | cpu s/GiB seed  2.56 leech  3.74 | rss   18  393 | udp 561004 drop 0 tcp 4 resent 0
+rtorrent:both:rt-p3          > rtorrent:both:rt-p3          1000.0/1 rtt100.0 loss0.0 |  732 MiB  60.05 s    12.2 MiB/s steady    13.2 | cpu s/GiB seed  2.53 leech  3.68 | rss   17  400 | udp 556255 drop 0 tcp 4 resent 0
+rtorrent:both:rt-ref         > rtorrent:both:rt-ref         1000.0/1 rtt100.0 loss0.0 | 1400 MiB  30.73 s    45.6 MiB/s steady    53.1 | cpu s/GiB seed  1.77 leech  2.71 | rss   26 1414 | udp 1063094 drop 0 tcp 4 resent 0
+== 500 Mbit/s, 100 ms, 0.01 % loss
+rtorrent:both:rt-stock       > rtorrent:both:rt-stock       500.0/1 rtt100.0 loss0.01 |  136 MiB  60.02 s     2.3 MiB/s steady     2.2 | cpu s/GiB seed  4.89 leech  8.43 | rss   17   84 | udp 103348 drop 0 tcp 4 resent 0
+rtorrent:both:rt-p3          > rtorrent:both:rt-p3          500.0/1 rtt100.0 loss0.01 |  236 MiB  60.01 s     3.9 MiB/s steady     4.5 | cpu s/GiB seed  4.11 leech  6.36 | rss   18  162 | udp 179894 drop 0 tcp 4 resent 0
+rtorrent:both:rt-ref         > rtorrent:both:rt-ref         500.0/1 rtt100.0 loss0.01 |  184 MiB  60.01 s     3.1 MiB/s steady     3.2 | cpu s/GiB seed  4.38 leech  7.20 | rss   25  120 | udp 144030 drop 0 tcp 4 resent 0

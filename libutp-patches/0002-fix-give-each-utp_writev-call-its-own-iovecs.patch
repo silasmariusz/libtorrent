@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Wed, 23 Dec 2026 17:55:25 +0000
+Subject: [PATCH] fix: give each utp_writev() call its own iovecs
+
+utp_writev() kept its working copy of the iovecs in one static array. A
+UTP_SENDTO callback that wrote to another socket replaced it, and the
+rest of the first write sent the other socket's bytes. Two threads with
+a context each raced on it as well.
+---
+ src/utp_internal.cpp            |  3 +-
+ tests/unit/test_writev_nested.c | 64 +++++++++++++++++++++++++++++++++
+ 2 files changed, 66 insertions(+), 1 deletion(-)
+ create mode 100644 tests/unit/test_writev_nested.c
+
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index cd08ca1..37c2668 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -5037,7 +5037,8 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
+ // whole run is still accepted; the packets the flush does not send wait for an ACK.
+ ssize_t utp_writev(utp_socket *conn, struct utp_iovec *iovec_input, size_t num_iovecs)
+ {
+-	static utp_iovec iovec[UTP_IOV_MAX];
++	// Not static: UTP_SENDTO may write to another socket, and another thread to another context
++	utp_iovec iovec[UTP_IOV_MAX];
+ 
+ 	assert(conn);
+ 	if (!conn) return -1;
+diff --git a/tests/unit/test_writev_nested.c b/tests/unit/test_writev_nested.c
+new file mode 100644
+index 0000000..ad3a39b
+--- /dev/null
++++ b/tests/unit/test_writev_nested.c
+@@ -0,0 +1,64 @@
++// A UTP_SENDTO callback that writes to another socket must not change the bytes
++// of the write that called it.
++#include "utp_test.h"
++
++#include <string.h>
++
++enum { FULL_PACKET = 1382, TAIL = 100, PIECES = 4 };
++
++static utp_socket *other_socket;
++static byte ours[FULL_PACKET + TAIL], theirs[4000];
++static size_t our_bytes, wrong_bytes;
++static int nested_writes;
++
++static void write_to_other_socket(utp_callback_arguments *a)
++{
++	if (test_type_of(a->buf) != TEST_ST_DATA || a->buf[TEST_HEADER] == 'B')
++		return;
++	for (size_t i = TEST_HEADER; i < a->len; i++) {
++		our_bytes++;
++		wrong_bytes += a->buf[i] != 'A';
++	}
++	if (nested_writes++ > 0)
++		return;
++	struct utp_iovec pieces[2] = { { theirs, 2000 }, { theirs + 2000, 2000 } };
++	utp_writev(other_socket, pieces, 2);
++}
++
++static void checks(const struct test_peer *peer)
++{
++	struct test_conn c = test_connected(peer, 1402, 10, 1);
++	struct test_peer other_peer = test_other_port(peer);
++	other_socket = test_connect(c.ctx, &other_peer);
++	struct test_pkt syn_ack = test_pkt(TEST_ST_STATE, test_conn_id_of(test_sent), 100, test_seq_of(test_sent));
++	test_receive_pkt(c.ctx, &other_peer, &syn_ack);
++
++	memset(ours, 'A', sizeof ours);
++	memset(theirs, 'B', sizeof theirs);
++	our_bytes = wrong_bytes = 0;
++	nested_writes = 0;
++	struct utp_iovec pieces[PIECES];
++	size_t const piece = sizeof ours / PIECES;
++	for (size_t i = 0; i < PIECES; i++) {
++		pieces[i].iov_base = ours + i * piece;
++		pieces[i].iov_len = i + 1 < PIECES ? piece : sizeof ours - i * piece;
++	}
++
++	uint16 const first = (uint16)(test_seq_of(c.syn) + 1);
++	test_sendto_hook = write_to_other_socket;
++	ssize_t const accepted = utp_writev(c.s, pieces, PIECES);
++	for (uint16 i = 0; i < 4 && our_bytes < sizeof ours; i++) // Nagle holds the tail until an ACK
++		test_conn_ack(&c, (uint16)(first + i));
++	test_sendto_hook = NULL;
++
++	test_expect(accepted == (ssize_t)sizeof ours, "%s: all bytes accepted", peer->name);
++	test_expect(nested_writes > 0, "%s: UTP_SENDTO wrote to the other socket", peer->name);
++	test_expect(our_bytes == sizeof ours, "%s: %zu of %zu bytes sent", peer->name, our_bytes, sizeof ours);
++	test_expect(wrong_bytes == 0, "%s: %zu bytes of the other socket's data sent", peer->name, wrong_bytes);
++	utp_destroy(c.ctx);
++}
++
++int main(void)
++{
++	return test_each_family(checks);
++}

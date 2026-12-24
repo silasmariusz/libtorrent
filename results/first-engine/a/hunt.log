@@ -1,0 +1,42 @@
+loss three 1 exit 0 MiB/s 3.0 drops 17 
+loss four 1 exit 0 MiB/s 4.1 drops 19 
+loss slow 1 exit 0 MiB/s 3.8 drops 19 
+loss three 2 exit 0 MiB/s 3.0 drops 17 
+loss four 2 exit 0 MiB/s 4.1 drops 19 
+loss slow 2 exit 0 MiB/s 3.8 drops 19 
+loss three 3 exit 0 MiB/s 3.0 drops 17 
+loss four 3 exit 0 MiB/s 4.2 drops 19 
+loss slow 3 exit 0 MiB/s 3.9 drops 19 
+loss three 4 exit 0 MiB/s 3.0 drops 17 
+loss four 4 exit 0 MiB/s 4.1 drops 19 
+loss slow 4 exit 0 MiB/s 3.0 drops 17 
+q50 1b exit 0 MiB/s 14.1 drops 0 
+q50 1c exit 0 MiB/s 7.5 drops 8 
+q50 1a exit 0 MiB/s 9.2 drops 0 
+q50 2c exit 0 MiB/s 7.7 drops 35 
+q50 2a exit 0 MiB/s 14.0 drops 0 
+q50 2b exit 0 MiB/s 14.0 drops 0 
+q50 3b exit 0 MiB/s 3.6 drops 35 
+q50 3c exit 0 MiB/s 14.3 drops 0 
+q50 3a exit 0 MiB/s 14.4 drops 0 
+q50 4c exit 0 MiB/s 7.6 drops 56 
+q50 4b exit 0 MiB/s 7.6 drops 50 
+q50 4a exit 0 MiB/s 14.1 drops 0 
+q50 5a exit 0 MiB/s 7.6 drops 2 
+q50 5b exit 0 MiB/s 4.3 drops 226 
+q50 5c exit 0 MiB/s 7.6 drops 48 
+q50 6b exit 0 MiB/s 7.6 drops 66 
+q50 6c exit 0 MiB/s 4.3 drops 53 
+q50 6a exit 0 MiB/s 3.8 drops 212 
+q50 7c exit 0 MiB/s 4.4 drops 254 
+q50 7a exit 0 MiB/s 7.7 drops 66 
+q50 7b exit 0 MiB/s 7.7 drops 57 
+q50 8a exit 0 MiB/s 14.1 drops 0 
+q50 8c exit 0 MiB/s 7.4 drops 37 
+q50 8b exit 0 MiB/s 7.7 drops 43 
+q50 9b exit 0 MiB/s 7.6 drops 22 
+q50 9a exit 0 MiB/s 7.6 drops 57 
+q50 9c exit 0 MiB/s 6.0 drops 489 
+q50 10b exit 0 MiB/s 7.6 drops 27 
+q50 10c exit 0 MiB/s 7.6 drops 32 
+q50 10a exit 0 MiB/s 8.1 drops 198 

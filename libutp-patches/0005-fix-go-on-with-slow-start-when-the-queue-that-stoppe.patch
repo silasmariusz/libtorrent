@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Wed, 23 Dec 2026 23:32:28 +0000
+Subject: [PATCH] fix: go on with slow start when the queue that stopped it was
+ its own
+
+Slow start ended for good as soon as a delay sample passed a quarter of
+the target, 25 ms. It sends two packets for each one acknowledged, so
+its own burst queues once the window reaches about half of what the path
+holds. From there the window grew by at most 3000 bytes per round trip:
+on 200 Mbit/s and 200 ms a connection stayed between 13 and 17 MiB/s for
+55 seconds.
+
+Leave slow start at an eighth of the target and wait two round trips.
+The queue drains in the first. When the lowest delay of the second is
+under the eighth again, go on, now by a quarter per round trip, as RFC
+9406 does while it is not clear that the path is full. A timeout starts
+over with doubling.
+---
+ src/utp_internal.cpp                     | 56 ++++++++++++++++++++++--
+ tests/unit/test_exponential_slow_start.c | 42 +++++++++++++++---
+ 2 files changed, 90 insertions(+), 8 deletions(-)
+
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index e7e452d..95d881c 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -864,6 +864,17 @@ struct UTPSocket {
+ 
+ 	// the slow-start threshold, in bytes
+ 	size_t ssthresh;
++
++	// Slow start stopped because the delay rose. It sends two packets for each one acknowledged, so on
++	// a long path its own burst queues before the window fills the path. The pause lasts two round
++	// trips: the queue drains in the first and the second shows what stays (slow_start_pause_over()).
++	bool slow_start_paused;
++	uint64 slow_start_pause_ms;
++	int32 slow_start_pause_delay;	// the lowest delay of the second round trip, in microseconds
++	size_t slow_start_pause_ssthresh;
++	// After a pause the window grows by a quarter per round trip instead of doubling, until a timeout
++	// starts over from one packet.
++	bool slow_start_careful;
+ 	// The most bytes in flight since inflight_peak_ms, about one round trip, as RFC 7661's
+ 	// pipeACK: slow start grows the window only while this is half of it or more.
+ 	size_t inflight_peak;
+@@ -872,6 +883,7 @@ struct UTPSocket {
+ 	// The congestion state before the last timeout, restored if it proves spurious
+ 	size_t undo_max_window;
+ 	bool undo_slow_start;
++	bool undo_slow_start_careful;
+ 	size_t undo_ssthresh;
+ 	uint32 undo_loss_cuts;
+ 	uint64 undo_loss_cut_bytes;
+@@ -1032,6 +1044,7 @@ struct UTPSocket {
+ 		loss_keep_ratio = before >= lost_window || max_window <= floor
+ 			? 1 : std::min(1.0, loss_keep_ratio * before / max_window);
+ 		slow_start = false;
++		slow_start_paused = false;
+ 		ssthresh = max_window;
+ 	}
+ 
+@@ -1113,6 +1126,7 @@ struct UTPSocket {
+ 	void selective_ack(uint base, const byte *mask, byte len, uint64 now, uint32 peer_time, uint32 peer_reply_micro, uint64 cut_send_nr, DelayCredit& credit);
+ 	void resend_lost(uint16 v, OutgoingPacket *pkt, uint64 cut_send_nr);
+ 	[[nodiscard]] size_t delay_decrease(const DelayCredit& credit, double overshoot) noexcept;
++	bool slow_start_pause_over(int32 our_delay, int target) noexcept;
+ 	int apply_ccontrol(size_t bytes_acked, const DelayCredit& credit, uint32 actual_delay, int64 min_rtt);
+ 	// returns the max number of bytes of payload the uTP
+ 	// connection is allowed to send
+@@ -2065,6 +2079,7 @@ void UTPSocket::check_timeouts()
+ 					if (first_timeout) {
+ 						undo_max_window = max_window;
+ 						undo_slow_start = slow_start;
++						undo_slow_start_careful = slow_start_careful;
+ 						undo_ssthresh = ssthresh;
+ 						undo_loss_cuts = _stats.loss_cuts;
+ 						undo_loss_cut_bytes = _stats.loss_cut_bytes;
+@@ -2108,6 +2123,8 @@ void UTPSocket::check_timeouts()
+ 					}
+ 					max_window = packet_size;
+ 					slow_start = true;
++					slow_start_paused = false;
++					slow_start_careful = false;
+ 					loss_cut_send_nr = next_send_nr;
+ 				}
+ 			}
+@@ -2584,6 +2601,8 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
+ 	// Take back the timeout's cut, and any cut since
+ 	max_window = undo_max_window;
+ 	slow_start = undo_slow_start;
++	slow_start_paused = false;
++	slow_start_careful = undo_slow_start_careful;
+ 	ssthresh = undo_ssthresh;
+ 	_stats.loss_cuts = undo_loss_cuts;
+ 	_stats.loss_cut_bytes = undo_loss_cut_bytes;
+@@ -3046,6 +3065,20 @@ size_t UTPSocket::delay_decrease(const DelayCredit& credit, const double oversho
+ 	return std::min(whole_bytes, limit);
+ }
+ 
++// True when slow start can go on: the queue that stopped it drained, so it was the burst's own and the
++// path holds more than the window. Follows the idea of RFC 9406, 4.2: grow by a quarter per round trip
++// while it is not clear that the path is full, and go on with slow start when the round trip falls again.
++bool UTPSocket::slow_start_pause_over(const int32 our_delay, const int target) noexcept
++{
++	const uint64 paused_for = ctx->current_ms - slow_start_pause_ms;
++	const uint64 round_trip = std::max<uint>(rtt_ms(), 1U);
++	if (paused_for < round_trip) return false;
++	slow_start_pause_delay = std::min(slow_start_pause_delay, our_delay);
++	if (paused_for < 2 * round_trip) return false;
++	slow_start_paused = false;
++	return slow_start_pause_delay <= target / 8;
++}
++
+ // Returns the delay sample for UTP_ON_DELAY_SAMPLE, in ms: our delay before
+ // the clock drift penalty.
+ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credit, const uint32 actual_delay, const int64 min_rtt)
+@@ -3148,12 +3181,18 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
+ 		// last round trip (RFC 7661): growth while the application or the peer's
+ 		// receive window holds sending back would open a window the path was never
+ 		// tested at.
+-		size_t const ss_cwnd = max_window + std::min(bytes_acked, max_window);
+-		if (our_delay > target / 4) {
++		size_t const ss_cwnd = max_window + std::min(bytes_acked, max_window) / (slow_start_careful ? 4 : 1);
++		if (our_delay > target / 8) {
+ 			// The delay sample lags the queue by a round trip, in which slow start
+ 			// doubles the window, so the queue is about twice what the sample shows.
+-			// Exiting at a quarter of the target keeps that doubling under the target.
++			// Exiting at an eighth of the target, 12.5 ms by default, keeps that doubling
++			// well under the target. RFC 9406 puts its threshold between 4 and 16 ms.
++			// Slow start may go on after a pause, see slow_start_pause_over().
+ 			max_window = ledbat_cwnd;
++			slow_start_paused = true;
++			slow_start_pause_ms = ctx->current_ms;
++			slow_start_pause_delay = INT_MAX;
++			slow_start_pause_ssthresh = ssthresh;
+ 			ssthresh = std::min(ssthresh, max_window);
+ 		} else if (inflight_peak * 2 < max_window) {
+ 			// Up to the window an MTU probe needs (mtu_probe_size_wanted(): four packets and the
+@@ -3169,6 +3208,11 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
+ 		if (max_window >= ssthresh) slow_start = false;
+ 	} else {
+ 		max_window = ledbat_cwnd;
++		if (slow_start_paused && slow_start_pause_over(our_delay, target)) {
++			slow_start = true;
++			slow_start_careful = true;
++			ssthresh = slow_start_pause_ssthresh;
++		}
+ 	}
+ 	// a new sample each round trip, from what was in flight before this ACK. At least 1 ms: under
+ 	// 0.5 ms rtt_ms() is 0, and each ACK would start a sample.
+@@ -4279,6 +4323,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
+ 	conn->probe_lost_window		= 0;
+ 	conn->undo_max_window		= 0;
+ 	conn->undo_slow_start		= false;
++	conn->undo_slow_start_careful	= false;
+ 	conn->undo_ssthresh			= 0;
+ 	conn->undo_loss_cuts		= 0;
+ 	conn->undo_loss_cut_bytes	= 0;
+@@ -4330,6 +4375,11 @@ utp_socket*	utp_create_socket(utp_context *ctx)
+ 	conn->opt_rcvbuf			= ctx->opt_rcvbuf;
+ 	conn->slow_start			= true;
+ 	conn->ssthresh				= conn->opt_sndbuf;
++	conn->slow_start_paused		= false;
++	conn->slow_start_pause_ms	= 0;
++	conn->slow_start_pause_delay	= 0;
++	conn->slow_start_pause_ssthresh	= 0;
++	conn->slow_start_careful	= false;
+ 	conn->inflight_peak			= 0;
+ 	conn->inflight_peak_ms		= 0;
+ 	conn->clock_drift			= 0;
+diff --git a/tests/unit/test_exponential_slow_start.c b/tests/unit/test_exponential_slow_start.c
+index d9f5617..38766c9 100644
+--- a/tests/unit/test_exponential_slow_start.c
++++ b/tests/unit/test_exponential_slow_start.c
+@@ -339,13 +339,13 @@ static long ack_round(struct test_conn *c, size_t packets, uint64 rtt_ms, uint32
+ 
+ enum { FILL = sizeof test_data / DATA_SIZE }; // packets in one test_data write
+ 
+-// Slow start ends once the delay passes a quarter of the target (100 ms by default). libutp's
++// Slow start stops once the delay passes an eighth of the target (100 ms by default). libutp's
+ // delay is the lowest of its last three samples, and at most the round trip, so the rounds with
+-// delay take 60 ms. 40 ms ends slow start, though under the 90% of the target that used to.
++// delay take 60 ms. 40 ms stops slow start, though under the 90% of the target that used to.
+ static void check_delay_exit(void)
+ {
+ 	for (int queued = 0; queued < 2; ++queued) {
+-		uint32 const delay_us = queued ? 41000 : 21000;
++		uint32 const delay_us = queued ? 41000 : 11000;
+ 		struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
+ 		for (int round = 0; round < 2; ++round)
+ 			(void)ack_round(&c, FILL, 20, 1000);
+@@ -355,15 +355,46 @@ static void check_delay_exit(void)
+ 			after = ack_round(&c, FILL, 60, delay_us);
+ 		}
+ 		if (queued)
+-			test_expect(after - before <= 3000, "delay: 40 ms ends slow start, window %ld to %ld",
++			test_expect(after - before <= 3000, "delay: 40 ms stops slow start, window %ld to %ld",
+ 				before, after);
+ 		else
+-			test_expect(after > before + before / 2, "delay: 20 ms keeps slow start, window %ld to %ld",
++			test_expect(after > before + before / 2, "delay: 10 ms keeps slow start, window %ld to %ld",
+ 				before, after);
+ 		utp_destroy(c.ctx);
+ 	}
+ }
+ 
++// The burst of slow start queues on a long path before its window fills the path. When that queue
++// drains, slow start goes on, by a quarter per round trip. When the delay stays, the path is full, and
++// only LEDBAT's 3000 bytes per round trip are left.
++static void check_slow_start_goes_on(void)
++{
++	for (int drains = 0; drains < 2; ++drains) {
++		struct test_conn c = test_connected(&test_ipv4, UDP_MTU, 20, 1000);
++		for (int round = 0; round < 2; ++round)
++			(void)ack_round(&c, FILL, 20, 1000);
++		long stopped = 0;
++		for (int round = 0; round < 3; ++round)
++			stopped = ack_round(&c, FILL, 60, 41000);
++
++		// Two round trips of pause, and three more for the old delay to leave the last three samples
++		long window = stopped, grown = 0;
++		for (int round = 0; round < 8; ++round) {
++			long const before = window;
++			window = ack_round(&c, FILL, 60, drains ? 1000 : 41000);
++			if (window - before > grown) grown = window - before;
++		}
++		if (drains)
++			test_expect(grown >= stopped / 5 && grown <= window / 3,
++				"pause: the queue drained, slow start goes on by a quarter (%ld bytes in a round trip, window %ld to %ld)",
++				grown, stopped, window);
++		else
++			test_expect(grown <= 3000, "pause: the delay stays, slow start is over (%ld bytes in a round trip, window %ld to %ld)",
++				grown, stopped, window);
++		utp_destroy(c.ctx);
++	}
++}
++
+ // A delay over the target ends slow start, and the ACK that ends it applies LEDBAT's cut too.
+ static void check_delay_exit_cuts(void)
+ {
+@@ -868,6 +899,7 @@ int main(void)
+ 	check_spurious_timeout_keeps_ssthresh();
+ 	check_delay_exit();
+ 	check_delay_exit_cuts();
++	check_slow_start_goes_on();
+ 	check_app_limited();
+ 	check_batched_acks(20000);
+ 	check_batched_acks(300);

@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Thu, 24 Dec 2026 15:23:25 +0000
+Subject: [PATCH] feat: one limit for what all connections hold out of order
+
+A socket may hold twice its UTP_RCVBUF behind a missing packet. With a
+receive buffer sized for a fast, long line that is tens of MiB, and a
+peer gets it for leaving a hole and sending on. A hundred such peers
+take gigabytes.
+
+Every socket may still hold the 1023 * 1452 bytes it always could. More
+than that it takes only while all sockets of the context hold no more
+than 64 MiB together. A packet past the limit is dropped and not SACKed,
+as one past the socket's own limit is, so the peer sends it again.
+
+BEP 29 leaves the size of the reorder buffer to the receiver.
+---
+ src/utp_api.cpp                 |  1 +
+ src/utp_internal.cpp            | 38 ++++++++++++++++-----
+ src/utp_internal.h              |  2 ++
+ tests/unit/test_reorder_bound.c | 58 +++++++++++++++++++++++++++++++++
+ 4 files changed, 91 insertions(+), 8 deletions(-)
+
+diff --git a/src/utp_api.cpp b/src/utp_api.cpp
+index b44e5b0..e550c3b 100644
+--- a/src/utp_api.cpp
++++ b/src/utp_api.cpp
+@@ -74,6 +74,7 @@ struct_utp_context::struct_utp_context()
+ 	, floor_ms(false)
+ 	, floor_us(false)
+ 	, last_utp_socket(NULL)
++	, reorder_bytes(0)
+ 	, first_waiting(NULL)
+ 	, last_waiting(NULL)
+ 	, waiting_count(0)
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index 4a917d0..1f388f8 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -366,6 +366,10 @@ static constexpr size_t REORDER_MAX_PACKET_PAYLOAD = POOLED_PACKET_DATA - sizeof
+ // subtract held bytes, so while a hole persists a well-behaved sender can fill every slot.
+ static constexpr size_t REORDER_BUFFER_MIN_CAP = (PACKETS_ANY_PEER_HOLDS - 1) * REORDER_MAX_PACKET_PAYLOAD;
+ 
++// A socket holds more than that only while all sockets of the context together hold no more than this.
++// A large opt_rcvbuf would otherwise let every peer that leaves a hole take twice that much memory.
++static constexpr size_t REORDER_BUFFER_CONTEXT_CAP = 64 * 1024 * 1024;
++
+ // Sentinel stored in inbuf when a packet's sequence number is tracked without holding its
+ // payload (zero-byte packets, and any packet held in CS_FIN_SENT). Its value is 0 so
+ // *(uint*)pp reads a zero-byte length like a heap entry.
+@@ -967,6 +971,15 @@ struct UTPSocket {
+ 	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
+ 	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
+ 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
++	// Whether the reorder buffer may take `bytes` more
++	[[nodiscard]] bool has_reorder_room(size_t bytes) const noexcept
++	{
++		return reorder_bytes + bytes <= REORDER_BUFFER_MIN_CAP
++			|| (reorder_bytes + bytes <= reorder_cap()
++				&& ctx->reorder_bytes + bytes <= REORDER_BUFFER_CONTEXT_CAP);
++	}
++	void count_held(size_t bytes) noexcept;
++	void uncount_held(size_t bytes) noexcept;
+ 	// Whether the next `length` bytes in order are more than a correct peer sends: more than the
+ 	// receive window, and what the reorder buffer held on top of it, wait for the application.
+ 	[[nodiscard]] bool is_beyond_window(size_t length);
+@@ -4267,7 +4280,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 		const size_t held = conn->state == CS_FIN_SENT ? 0 : (size_t)(packet_end - data);
+ 
+ 		// Drop a payload past the cap without SACKing it, so the peer resends it.
+-		if (held > 0 && conn->reorder_bytes + held > conn->reorder_cap()) {
++		if (held > 0 && !conn->has_reorder_room(held)) {
+ 
+ 			#if UTP_DEBUG_LOGGING
+ 			conn->log(UTP_LOG_DEBUG, "Got out of order data past reorder buffer cap "
+@@ -4303,7 +4316,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 		assert((pk_seq_nr & conn->inbuf.mask) != ((conn->ack_nr+1) & conn->inbuf.mask));
+ 		conn->inbuf.put(pk_seq_nr, mem);
+ 		conn->reorder_count++;
+-		conn->reorder_bytes += held;
++		conn->count_held(held);
+ 
+ 		#if UTP_DEBUG_LOGGING
+ 		conn->log(UTP_LOG_DEBUG, "Got out of order data reorder_count:%u len:%u (rb:%u)",
+@@ -4322,6 +4335,19 @@ inline byte UTP_Version(PacketFormatV1 const* pf)
+ 	return (pf->type() < ST_NUM_STATES ? pf->version() : 0);
+ }
+ 
++void UTPSocket::count_held(const size_t bytes) noexcept
++{
++	reorder_bytes += bytes;
++	ctx->reorder_bytes += bytes;
++}
++
++void UTPSocket::uncount_held(const size_t bytes) noexcept
++{
++	assert(reorder_bytes >= bytes && ctx->reorder_bytes >= bytes);
++	reorder_bytes -= bytes;
++	ctx->reorder_bytes -= bytes;
++}
++
+ void *UTPSocket::take_reorder_entry(const size_t seq) noexcept
+ {
+ 	void *const entry = inbuf.get(seq);
+@@ -4330,9 +4356,7 @@ void *UTPSocket::take_reorder_entry(const size_t seq) noexcept
+ 	inbuf.put(seq, NULL);
+ 	assert(reorder_count > 0);
+ 	reorder_count--;
+-	const uint count = *(const uint*)entry;
+-	assert(reorder_bytes >= count);
+-	reorder_bytes -= count;
++	uncount_held(*(const uint*)entry);
+ 	return entry;
+ }
+ 
+@@ -4342,9 +4366,7 @@ void UTPSocket::drop_reorder_payload() noexcept
+ 		void *const entry = inbuf.elements[i];
+ 		if (entry == NULL)
+ 			continue;
+-		const uint count = *(const uint*)entry;
+-		assert(reorder_bytes >= count);
+-		reorder_bytes -= count;
++		uncount_held(*(const uint*)entry);
+ 		inbuf.elements[i] = &reorder_empty_marker;
+ 		free_inbuf_entry(entry);
+ 	}
+diff --git a/src/utp_internal.h b/src/utp_internal.h
+index afe137a..d7f878e 100644
+--- a/src/utp_internal.h
++++ b/src/utp_internal.h
+@@ -198,6 +198,8 @@ struct struct_utp_context {
+ 	UTPSocket *last_utp_socket;
+ 	std::vector<UTPSocket*> ack_sockets;
+ 	std::vector<RST_Info> rst_info;
++	// The payload bytes all reorder buffers hold
++	size_t reorder_bytes;
+ 	SharedWindow shared_window;
+ 	// The connections that wait for room in it, the longest wait first
+ 	UTPSocket *first_waiting;
+diff --git a/tests/unit/test_reorder_bound.c b/tests/unit/test_reorder_bound.c
+index 57f493b..f068560 100644
+--- a/tests/unit/test_reorder_bound.c
++++ b/tests/unit/test_reorder_bound.c
+@@ -6,8 +6,11 @@
+  * ACK that answers them does not SACK them, so the peer resends them. Once the
+  * socket is closed nothing more is read, so utp_close() frees held payloads and
+  * packets arriving in CS_FIN_SENT keep only their sequence numbers.
++ * All sockets of a context hold at most 64 MiB, past which each one keeps to
++ * 1023 * 1452 bytes.
+  */
+ #include "utp_test.h"
++#include <string.h>
+ 
+ #if defined(__has_feature)
+ #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+@@ -244,6 +247,60 @@ static void check_large_rcvbuf(const struct test_peer *peer)
+ 	utp_destroy(c.ctx);
+ }
+ 
++// One more connection from `peer` on the context of `c`
++static struct test_conn accept_another(const struct test_conn *c, uint16 id)
++{
++	struct test_conn another = *c;
++	struct test_pkt const syn = test_pkt(TEST_ST_SYN, id, SEQ, 0);
++	test_receive_pkt(c->ctx, c->peer, &syn);
++	another.s = test_accepted;
++	memcpy(another.syn, test_sent, sizeof another.syn);
++	another.conn_id = (uint16)(id + 1);
++	another.peer_ack = (uint16)(test_seq_of(another.syn) - 1);
++	return another;
++}
++
++// Sends packets after a hole, more than one socket may hold, and returns how many were SACKed.
++static size_t hold_behind_hole(struct test_conn *c)
++{
++	for (uint16 seq = SEQ + 2; seq < SEQ + 2 + 300; seq++) test_send_seq(c, seq, BIG_PKT);
++	test_flush_ack(c);
++	return test_sack_bit_count(NULL);
++}
++
++// Peers that leave holes share 64 MiB: four take their 16 MiB, and those after them hold no more than
++// with a small UTP_RCVBUF. What a socket no longer holds is there for the others.
++static void check_context_cap(const struct test_peer *peer)
++{
++	enum { RCVBUF = 8 * 1024 * 1024, ALONE = 2 * RCVBUF / BIG_PKT, LEAST = REORDER_CAP / BIG_PKT, CONNS = 6 };
++	enum { TOGETHER = 64 * 1024 * 1024 / BIG_PKT, LEFT = TOGETHER - 3 * ALONE - LEAST };
++	struct test_conn c[CONNS];
++	c[0] = accept_verified(peer, 0);
++	utp_context_set_option(c[0].ctx, UTP_RCVBUF, RCVBUF);
++	utp_setsockopt(c[0].s, UTP_RCVBUF, RCVBUF);
++	for (int i = 1; i < CONNS; i++) c[i] = accept_another(&c[0], (uint16)(ID + 16 * i));
++
++	for (int i = 0; i < CONNS; i++) {
++		size_t const want = i < 4 ? ALONE : LEAST;
++		size_t const held = hold_behind_hole(&c[i]);
++		test_expect(held == want, "context cap %s: connection %d holds %zu packets (got %zu)",
++			peer->name, i + 1, want, held);
++	}
++
++	test_send_seq(&c[0], SEQ + 1, BIG_PKT);
++	test_expect(read_total == (size_t)(ALONE + 1) * BIG_PKT,
++		"context cap %s: the first reads all it held (%zu bytes)", peer->name, read_total);
++	size_t const after_read = hold_behind_hole(&c[4]);
++	test_expect(after_read == LEFT, "context cap %s: the fifth takes the %d packets left over (got %zu)",
++		peer->name, LEFT, after_read);
++
++	utp_close(c[1].s);
++	size_t const after_close = hold_behind_hole(&c[5]);
++	test_expect(after_close == ALONE, "context cap %s: the sixth holds %d once the second is closed (got %zu)",
++		peer->name, ALONE, after_close);
++	utp_destroy(c[0].ctx);
++}
++
+ // Destroying the context of an open socket frees what it holds.
+ static void check_destroy_frees_payload(const struct test_peer *peer)
+ {
+@@ -393,6 +450,7 @@ static void check_all(const struct test_peer *peer)
+ 	check_exact_cap(peer);
+ 	check_ethernet_full_window(peer);
+ 	check_large_rcvbuf(peer);
++	check_context_cap(peer);
+ 	check_destroy_frees_payload(peer);
+ 	check_close(peer);
+ 	check_close_during_drain(peer);

@@ -1,0 +1,6 @@
+== nothing beside it, rt-tick
+rtorrent:tcp:rt-tick         > rtorrent:tcp:rt-tick         50.0/1 rtt30.0 loss0.0 |  185 MiB  42.00 s     4.4 MiB/s steady     4.4 | cpu s/GiB seed  1.71 leech  6.07 | rss    9  142 | udp 0 drop 0 tcp 134912 resent 0 | waits 38.0 ms, dropped 0.0 % 
+rtorrent:tcp:rt-tick         > rtorrent:tcp:rt-tick         50.0/1 rtt30.0 loss0.0 |  182 MiB  42.00 s     4.3 MiB/s steady     4.4 | cpu s/GiB seed  1.57 leech  5.90 | rss    9  140 | udp 0 drop 0 tcp 132458 resent 0 | waits 15.1 ms, dropped 0.14 % 
+== another program uploads from second 20 to 40, rt-tick
+rtorrent:tcp:rt-tick         > rtorrent:tcp:rt-tick         50.0/1 rtt30.0 loss0.0 |  175 MiB  42.05 s     4.2 MiB/s steady     4.2 | cpu s/GiB seed  1.69 leech  5.89 | rss   10  143 | udp 0 drop 0 tcp 154461 resent 0 | waits 112.8 ms, dropped 0.15 % | beside {'other_mib_s': 1.85, 'alone_mib_s': 4.39, 'together_mib_s': 3.87}
+rtorrent:tcp:rt-tick         > rtorrent:tcp:rt-tick         50.0/1 rtt30.0 loss0.0 |  165 MiB  42.00 s     3.9 MiB/s steady     3.9 | cpu s/GiB seed  1.80 leech  5.89 | rss   10  127 | udp 0 drop 0 tcp 153617 resent 0 | waits 23.9 ms, dropped 0.04 % | beside {'other_mib_s': 2.32, 'alone_mib_s': 4.4, 'together_mib_s': 3.27}

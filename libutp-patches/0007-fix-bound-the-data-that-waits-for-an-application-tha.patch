@@ -1,0 +1,167 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Thu, 24 Dec 2026 04:35:11 +0000
+Subject: [PATCH] fix: bound the data that waits for an application that does
+ not read
+
+libutp announced the receive window but took all data in order, whatever
+the window said. Drop what a correct peer does not send, and do not ACK
+it.
+---
+ src/utp_internal.cpp          | 26 ++++++++++-
+ tests/unit/test_past_window.c | 88 +++++++++++++++++++++++++++++++++++
+ 2 files changed, 113 insertions(+), 1 deletion(-)
+ create mode 100644 tests/unit/test_past_window.c
+
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index ec31e25..2d346e9 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -942,6 +942,9 @@ struct UTPSocket {
+ 	// The most payload bytes the reorder buffer may hold: one receive window SACKed and
+ 	// another in flight behind the same hole, as get_rcv_window() ignores held bytes.
+ 	[[nodiscard]] size_t reorder_cap() const noexcept { return std::max(2 * opt_rcvbuf, REORDER_BUFFER_MIN_CAP); }
++	// Whether the next `length` bytes in order are more than a correct peer sends: more than the
++	// receive window, and what the reorder buffer held on top of it, wait for the application.
++	[[nodiscard]] bool is_beyond_window(size_t length);
+ 	// Remove packet `seq` from the reorder buffer. Returns its entry, for the caller to pass
+ 	// to free_inbuf_entry(), or NULL if it is not held.
+ 	[[nodiscard]] void *take_reorder_entry(size_t seq) noexcept;
+@@ -1628,6 +1631,13 @@ bool UTPSocket::is_full(int bytes, bool resend)
+ 	return false;
+ }
+ 
++bool UTPSocket::is_beyond_window(size_t length)
++{
++	// after a close nothing is read
++	if (length == 0 || state == CS_FIN_SENT) return false;
++	return utp_call_get_read_buffer_size(ctx, this) + length > opt_rcvbuf + reorder_cap();
++}
++
+ void UTPSocket::notify_writable()
+ {
+ 	if (state == CS_CONNECTED_FULL && !is_full()) {
+@@ -3963,7 +3973,9 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 	// The packets carry ack_nr: an in-order DATA or FIN packet moves it
+ 	// below, so for one, flush once it has.
+ 	// The writable callback comes after that flush: a write in it goes behind the resends.
+-	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && (conn->state == CS_CONNECTED
++	bool const beyond_window = pk_flags != ST_STATE && seqnr == 0
++		&& conn->is_beyond_window((size_t)(packet_end - data));
++	bool const moves_ack_nr = pk_flags != ST_STATE && seqnr == 0 && !beyond_window && (conn->state == CS_CONNECTED
+ 		|| conn->state == CS_CONNECTED_FULL || conn->state == CS_FIN_SENT);
+ 	if (!moves_ack_nr) {
+ 		if (conn->state != CS_DESTROY) conn->flush_packets();
+@@ -3983,6 +3995,18 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 		return 0;
+ 	}
+ 
++	// Drop what a correct peer would not have sent, without an ACK for it. The application
++	// may have stopped reading, and nothing else bounds the bytes that wait for it.
++	if (beyond_window) {
++
++		#if UTP_DEBUG_LOGGING
++		conn->log(UTP_LOG_DEBUG, "Got Data past the receive window len:%u (rb:%u)", (uint)(packet_end - data),
++			(uint)utp_call_get_read_buffer_size(conn->ctx, conn));
++		#endif
++		conn->schedule_ack();
++		return 0;
++	}
++
+ 	// Is this a finalize packet?
+ 	if (pk_flags == ST_FIN && !conn->got_fin) {
+ 
+diff --git a/tests/unit/test_past_window.c b/tests/unit/test_past_window.c
+new file mode 100644
+index 0000000..a802f66
+--- /dev/null
++++ b/tests/unit/test_past_window.c
+@@ -0,0 +1,88 @@
++/*
++ * The application stops reading, and the peer goes on sending past the
++ * receive window. libutp drops what a correct peer would not have sent and
++ * does not ACK it, so the bytes that wait for the application stay bounded.
++ */
++#include "utp_test.h"
++
++enum { ID = 0x2000, SYN_SEQ = 300, WINDOW = 1 << 20, PAYLOAD = 1400 };
++
++// What a correct peer may have sent: the window, and what the reorder buffer held on top of it
++enum { MOST = 3 * WINDOW };
++
++static size_t bytes_waiting;
++
++static uint64 on_read(utp_callback_arguments *a)
++{
++	bytes_waiting += a->len;
++	return 0;
++}
++
++static uint64 on_get_read_buffer_size(utp_callback_arguments *a)
++{
++	(void)a;
++	return bytes_waiting;
++}
++
++static struct test_conn accept_without_reading(const struct test_peer *peer)
++{
++	struct test_conn c = test_accept(peer, ID, SYN_SEQ);
++	bytes_waiting = 0;
++	utp_setsockopt(c.s, UTP_RCVBUF, WINDOW);
++	utp_set_callback(c.ctx, UTP_ON_READ, on_read);
++	utp_set_callback(c.ctx, UTP_GET_READ_BUFFER_SIZE, on_get_read_buffer_size);
++	return c;
++}
++
++static void check_past_window(const struct test_peer *peer)
++{
++	struct test_conn c = accept_without_reading(peer);
++	uint16 seq = c.peer_seq;
++	for (int sent = 0; sent < 8 * WINDOW; sent += PAYLOAD)
++		test_send_seq(&c, seq++, PAYLOAD);
++	test_expect(bytes_waiting > MOST - PAYLOAD && bytes_waiting <= MOST, "past window %s: %zu bytes wait, %d at most",
++		peer->name, bytes_waiting, MOST);
++
++	uint16 const last_read = c.peer_seq + bytes_waiting / PAYLOAD - 1;
++	test_expect(test_flush_ack(&c) && test_ack_of(test_sent) == last_read && test_be32(test_sent + 12) == 0,
++		"past window %s: only what was read is acked, and the window is closed", peer->name);
++
++	// The application reads, and the peer sends the first dropped packet again. The reorder buffer kept
++	// packets behind it, two windows at most.
++	bytes_waiting = 0;
++	test_send_seq(&c, last_read + 1, PAYLOAD);
++	test_expect(bytes_waiting >= PAYLOAD && bytes_waiting <= 2 * WINDOW + PAYLOAD,
++		"past window %s: the packet is taken when it comes again, %zu bytes read", peer->name, bytes_waiting);
++	utp_destroy(c.ctx);
++}
++
++// The first packet is lost. The peer fills the window twice behind it, as a selective ACK gives room
++// for as much again, and then sends the lost one: all of it is taken.
++static void check_correct_peer(const struct test_peer *peer)
++{
++	struct test_conn c = accept_without_reading(peer);
++	int const packets = 1000;
++	for (int i = 1; i < packets; i++)
++		test_send_seq(&c, c.peer_seq + i, PAYLOAD);
++	test_send_seq(&c, c.peer_seq, PAYLOAD);
++	test_expect(bytes_waiting == (size_t)packets * PAYLOAD, "correct peer %s: %zu bytes read", peer->name,
++		bytes_waiting);
++
++	// what was in flight behind them
++	for (int i = 0; i < WINDOW / PAYLOAD; i++)
++		test_send_seq(&c, c.peer_seq + packets + i, PAYLOAD);
++	test_expect(bytes_waiting == (size_t)(packets + WINDOW / PAYLOAD) * PAYLOAD, "correct peer %s: %zu bytes read in all",
++		peer->name, bytes_waiting);
++	utp_destroy(c.ctx);
++}
++
++static void checks(const struct test_peer *peer)
++{
++	check_past_window(peer);
++	check_correct_peer(peer);
++}
++
++int main(void)
++{
++	return test_each_family(checks);
++}

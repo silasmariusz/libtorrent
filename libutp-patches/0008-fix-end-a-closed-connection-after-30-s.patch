@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Thu, 24 Dec 2026 04:35:12 +0000
+Subject: [PATCH] fix: end a closed connection after 30 s
+
+Each ACK for new data set the count of timeouts back, so a peer that
+ACKs one packet now and then kept a closed socket and its unsent data
+for hours.
+---
+ src/utp_internal.cpp            | 13 ++++++++++++
+ tests/unit/test_close_timeout.c | 37 +++++++++++++++++++++++++++++++++
+ 2 files changed, 50 insertions(+)
+ create mode 100644 tests/unit/test_close_timeout.c
+
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index 2d346e9..4bae58f 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -69,6 +69,9 @@
+ // An accepted connection is half open until the peer shows that it got the SYN-ACK. It ends with
+ // UTP_ETIMEDOUT this many ms after the SYN, or after the last repeated SYN answered.
+ #define SYN_RECV_TIMEOUT 30000
++// A closed connection delivers what was written before for this many ms. Then it ends, however many
++// ACKs still come: a peer that ACKs one packet now and then would keep all of it in memory for hours.
++#define CLOSE_TIMEOUT 30000
+ 
+ // number of bytes to increase max window size by, per RTT. This is
+ // scaled down linearly proportional to off_target. i.e. if all packets
+@@ -769,6 +772,9 @@ struct UTPSocket {
+ 	// When the window size is set to zero, start this timer. It will send a new packet every 30secs.
+ 	uint64 zerowindow_time;
+ 
++	// When utp_close() sent the FIN
++	uint64 close_time;
++
+ 	// Connection IDs are 16 bits, as on the wire. The two IDs of a
+ 	// connection are one apart, so they can be 0xffff and 0.
+ 	uint16 conn_seed;
+@@ -1971,6 +1977,11 @@ void UTPSocket::check_timeouts()
+ 			 statenames[state], cur_window_packets);
+ 	#endif
+ 
++	if (state == CS_FIN_SENT && (int)(ctx->current_ms - close_time) >= CLOSE_TIMEOUT) {
++		abort_connection(UTP_ETIMEDOUT);
++		return;
++	}
++
+ 	if (state != CS_DESTROY) flush_packets();
+ 
+ 	switch (state) {
+@@ -4359,6 +4370,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
+ 	conn->retransmit_timeout	= 0;
+ 	conn->rto_timeout			= 0;
+ 	conn->zerowindow_time		= 0;
++	conn->close_time		= 0;
+ 	conn->average_delay			= 0;
+ 	conn->current_delay_samples	= 0;
+ 	conn->cur_window			= 0;
+@@ -5458,6 +5470,7 @@ void utp_close(UTPSocket *conn)
+ 	case CS_CONNECTED_FULL:
+ 		utp_update_clock(conn->ctx, conn);
+ 		conn->state = CS_FIN_SENT;
++		conn->close_time = conn->ctx->current_ms;
+ 		conn->drop_reorder_payload();
+ 		conn->write_outgoing_packet(0, ST_FIN, NULL, 0);
+ 		break;
+diff --git a/tests/unit/test_close_timeout.c b/tests/unit/test_close_timeout.c
+new file mode 100644
+index 0000000..515d923
+--- /dev/null
++++ b/tests/unit/test_close_timeout.c
+@@ -0,0 +1,37 @@
++/*
++ * A closed socket delivers what was written before for 30 s. A peer that ACKs
++ * one packet now and then does not keep it, and all it holds, for longer.
++ */
++#include "utp_test.h"
++
++enum { MTU = 1452, TIMEOUT_MS = 30000, ACK_EVERY_MS = 5000 };
++
++static void check_slow_acks(const struct test_peer *peer)
++{
++	struct test_conn c = test_connected(peer, MTU, 10, 100);
++	test_conn_grow(&c, 4);
++	uint16 first;
++	size_t const packets = test_conn_fill(&c, &first);
++	size_t const acks = TIMEOUT_MS / ACK_EVERY_MS;
++	test_expect(packets > acks + 1, "slow acks %s: %zu packets in flight", peer->name, packets);
++	utp_close(c.s);
++
++	uint64 const closed = test_now_ms;
++	for (size_t acked = 0; test_now_ms < closed + TIMEOUT_MS - 100;) {
++		test_now_ms += 100;
++		if ((test_now_ms - closed) % ACK_EVERY_MS == 0)
++			test_conn_ack(&c, first + acked++);
++		utp_check_timeouts(c.ctx);
++	}
++	test_expect(test_on_destroying == 0, "slow acks %s: still delivering before the timeout", peer->name);
++
++	test_now_ms += 100;
++	utp_check_timeouts(c.ctx);
++	test_expect(test_on_destroying == 1, "slow acks %s: freed at the timeout", peer->name);
++	utp_destroy(c.ctx);
++}
++
++int main(void)
++{
++	return test_each_family(check_slow_acks);
++}

@@ -1,0 +1,26 @@
+713.8 21.0 True {'complete': 5000}
+749.5 20.0 True {'complete': 5000}
+881.7 17.0 True {'complete': 5000}
+881.7 17.0 True {'complete': 5000}
+407.2 35.0 False {'complete': 4298}
+open at the end: peer 164 torrent 432 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 1 asked 148 received 147 of 192 unsent 17 block_left 0 requests 0
+open at the end: peer 172 torrent 434 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 8 asked 143 received 135 of 192 unsent 136 block_left 0 requests 0
+open at the end: peer 212 torrent 442 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 7 asked 192 received 185 of 192 unsent 119 block_left 0 requests 0
+open at the end: peer 216 torrent 443 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 8 asked 187 received 179 of 192 unsent 136 block_left 0 requests 0
+open at the end: peer 344 torrent 468 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 9 asked 192 received 183 of 192 unsent 153 block_left 0 requests 0
+open at the end: peer 512 torrent 502 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 23 asked 192 received 169 of 192 unsent 391 block_left 0 requests 0
+open at the end: peer 548 torrent 509 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 1 asked 181 received 180 of 192 unsent 17 block_left 0 requests 0
+open at the end: peer 652 torrent 530 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 24 asked 180 received 156 of 192 unsent 408 block_left 0 requests 0
+open at the end: peer 692 torrent 538 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 12 asked 169 received 157 of 192 unsent 204 block_left 0 requests 0
+open at the end: peer 704 torrent 540 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 11 asked 166 received 155 of 192 unsent 187 block_left 0 requests 0
+open at the end: peer 720 torrent 544 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 8 asked 166 received 158 of 192 unsent 136 block_left 0 requests 0
+open at the end: peer 776 torrent 555 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 10 asked 189 received 179 of 192 unsent 170 block_left 0 requests 0
+open at the end: peer 780 torrent 556 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 32 asked 182 received 150 of 192 unsent 544 block_left 0 requests 0
+open at the end: peer 824 torrent 564 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 1 asked 150 received 149 of 192 unsent 17 block_left 0 requests 0
+open at the end: peer 56 torrent 611 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 1 asked 172 received 171 of 192 unsent 17 block_left 0 requests 0
+open at the end: peer 64 torrent 612 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 15 asked 165 received 150 of 192 unsent 255 block_left 0 requests 0
+open at the end: peer 140 torrent 628 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 5 asked 192 received 187 of 192 unsent 85 block_left 0 requests 0
+open at the end: peer 204 torrent 640 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 15 asked 127 received 112 of 192 unsent 255 block_left 0 requests 0
+open at the end: peer 288 torrent 657 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 24 asked 192 received 168 of 192 unsent 408 block_left 0 requests 0
+open at the end: peer 308 torrent 661 utp connected 1 handshaken 1 choked 0 blocked 1 outstanding 7 asked 119 received 112 of 192 unsent 119 block_left 0 requests 0
+done

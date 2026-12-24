@@ -1,0 +1,39 @@
+== run.sh queue
+shared window: 25 ms (0 = off)
+  1 peers                      queue ms median 24.8 p95 25.4 max 25.5 | first 10 s p95 29.6 | uTP 2.27 MiB/s | 1727 packets/s of 1430 B, small 0.0% dropped 0
+  10 peers                     queue ms median 24.9 p95 25.9 max 26.1 | first 10 s p95 27.2 | uTP 2.28 MiB/s | 1735 packets/s of 1429 B, small 0.0% dropped 0
+  50 peers                     queue ms median 25.2 p95 26.0 max 26.1 | first 10 s p95 28.1 | uTP 2.28 MiB/s | 1738 packets/s of 1426 B, small 0.1% dropped 0
+  200 peers                    queue ms median 25.5 p95 26.5 max 26.6 | first 10 s p95 30.5 | uTP 2.28 MiB/s | 1747 packets/s of 1420 B, small 0.3% dropped 0
+  1000 peers                   queue ms median 48.4 p95 62.6 max 65.5 | first 10 s p95 215.3 | uTP 2.21 MiB/s | 1793 packets/s of 1379 B, small 1.4% dropped 0
+  10 peers, one every 5 s      queue ms median 27.0 p95 28.2 max 43.8 | first 10 s p95 29.6 | uTP 2.28 MiB/s | 1735 packets/s of 1429 B, small 0.0% dropped 0
+shared window: 0 ms (0 = off)
+  1 peers                      queue ms median 93.9 p95 98.0 max 98.7 | first 10 s p95 74.9 | uTP 2.29 MiB/s | 1740 packets/s of 1430 B, small 0.0% dropped 0
+  10 peers                     queue ms median 99.6 p95 100.3 max 101.0 | first 10 s p95 99.8 | uTP 2.29 MiB/s | 1749 packets/s of 1428 B, small 0.0% dropped 0
+  50 peers                     queue ms median 99.5 p95 101.5 max 102.2 | first 10 s p95 106.2 | uTP 2.30 MiB/s | 1761 packets/s of 1421 B, small 0.1% dropped 0
+  200 peers                    queue ms median 356.8 p95 359.4 max 360.7 | first 10 s p95 354.1 | uTP 2.29 MiB/s | 1806 packets/s of 1395 B, small 0.3% dropped 0
+  1000 peers                   queue ms median 599.6 p95 599.9 max 600.0 | first 10 s p95 599.9 | uTP 2.23 MiB/s | 3306 packets/s of 1061 B, small 0.8% dropped 40868
+  10 peers, one every 5 s      queue ms median 239.8 p95 299.4 max 301.1 | first 10 s p95 101.0 | uTP 2.29 MiB/s | 1749 packets/s of 1429 B, small 0.0% dropped 0
+== run.sh hour
+shared window: 25 ms (0 = off)
+      300 s  queue ms p5   23.9 median   24.9 p95   25.9 max   46.3  uTP  2.30 MiB/s  peers 10
+      600 s  queue ms p5   23.9 median   24.9 p95   25.9 max   44.9  uTP  2.30 MiB/s  peers 10
+      900 s  queue ms p5   24.0 median   25.1 p95   26.0 max   45.1  uTP  2.30 MiB/s  peers 10
+     1200 s  queue ms p5   24.5 median   25.2 p95   26.0 max   37.3  uTP  2.30 MiB/s  peers 10
+     1500 s  queue ms p5   24.5 median   25.2 p95   26.0 max   37.2  uTP  2.30 MiB/s  peers 10
+     1800 s  queue ms p5   24.5 median   25.2 p95   26.0 max   37.7  uTP  2.30 MiB/s  peers 10
+     2100 s  queue ms p5   24.5 median   25.2 p95   26.0 max   37.5  uTP  2.30 MiB/s  peers 10
+     2400 s  queue ms p5   24.5 median   25.2 p95   26.0 max   37.3  uTP  2.30 MiB/s  peers 10
+shared window: 0 ms (0 = off)
+      300 s  queue ms p5   98.8 median   99.6 p95  100.3 max  101.6  uTP  2.30 MiB/s  peers 10
+      600 s  queue ms p5   98.9 median   99.6 p95  100.3 max  101.6  uTP  2.30 MiB/s  peers 10
+      900 s  queue ms p5   98.9 median   99.9 p95  196.8 max  197.1  uTP  2.30 MiB/s  peers 10
+     1200 s  queue ms p5  196.0 median  196.3 p95  197.0 max  197.6  uTP  2.30 MiB/s  peers 10
+     1500 s  queue ms p5  196.0 median  196.6 p95  198.5 max  199.4  uTP  2.30 MiB/s  peers 10
+     1800 s  queue ms p5  199.0 median  294.5 p95  295.2 max  296.1  uTP  2.30 MiB/s  peers 10
+     2100 s  queue ms p5  294.0 median  294.8 p95  295.6 max  296.6  uTP  2.30 MiB/s  peers 10
+     2400 s  queue ms p5  295.5 median  296.9 p95  391.3 max  392.7  uTP  2.30 MiB/s  peers 10
+== run.sh loss
+0.001 % lost, 100 ms: median 19.71 MiB/s, quartiles 16.22 and 23.98
+0.001 % lost, 200 ms: median 13.99 MiB/s, quartiles 11.16 and 17.56
+0.01 % lost, 100 ms: median 4.08 MiB/s, quartiles 3.41 and 4.48
+0.01 % lost, 200 ms: median 2.91 MiB/s, quartiles 2.40 and 3.38

@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Thu, 24 Dec 2026 16:18:33 +0000
+Subject: [PATCH] feat: grow back after a loss along TCP's curve
+
+A loss halves the window, and libutp adds at most 3000 bytes a round
+trip. A window of 8 MiB at 200 ms needs more than four minutes to come
+back, so one loss in 100,000 packets keeps a fast, long path far below
+its rate.
+
+Let the window follow CUBIC (RFC 9438) back to where the loss was
+wherever that is faster than 3000 bytes a round trip. The time of the
+curve runs slower the closer the delay is to the target and ends when
+the delay passes it, so a queue still stops the growth. On a home line
+the 3000 bytes stay the faster way: up to a window of 800 packets at 50
+ms.
+
+Over 40 loss patterns at one loss in 100,000 packets the median rate
+rose from 13.4 to 19.7 MiB/s at 100 ms and from 7.7 to 14.0 MiB/s at 200
+ms (simulated path of 500 Mbit/s).
+
+BEP 29 halves the window on a loss "to mimic TCP", which stays. It gives
+no value for the largest growth per round trip and does not say how the
+window returns. RFC 6817, section 3.2.1, asks that a LEDBAT flow "never
+ramps up faster than a competing TCP flow", and CUBIC is TCP's standard.
+---
+ ARCHITECTURE.md                  |  2 +-
+ src/utp_internal.cpp             | 37 ++++++++++++++++++++++++++++
+ tests/unit/test_long_path_loss.c | 42 +++++++++++++++++++++++++++++++-
+ 3 files changed, 79 insertions(+), 2 deletions(-)
+
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 7aa69a4..71d9668 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -53,7 +53,7 @@ application
+ | Receive demux | Finding the socket of a datagram, accepting a SYN, resets to unknown connections, RST info |
+ | Incoming | One received packet of one socket: ACK fields, reorder buffer, payload delivery, FIN, state changes |
+ | ACK | Acknowledged packets, selective ACKs, fast resend, spurious-timeout detection, RTT samples |
+-| Congestion control | LEDBAT: growth and decrease of the congestion window, slow start, loss cuts, the burst after a filled hole |
++| Congestion control | LEDBAT: growth and decrease of the congestion window, slow start, loss cuts, the burst after a filled hole, the way back after a loss |
+ | Shared window | One congestion window for all connections of a context, and the connections that wait for room in it |
+ | Send | Building and sending packets: data, ACK, keepalive, reset; the deferred-ACK list |
+ | Write | The application's writes, by copy and by reference, into packets |
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index 623b9af..9daf634 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -47,6 +47,7 @@
+ #endif
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <limits>
+ 
+ #include "utp_types.h"
+@@ -80,6 +81,9 @@
+ #define MAX_CWND_INCREASE_BYTES_PER_RTT 3000
+ // The LEDBAT delay target of a socket that has none set, in microseconds.
+ #define DEFAULT_TARGET_DELAY 100000
++// After a loss a large window grows back along TCP's curve (CUBIC, RFC 9438, C in packets per
++// second cubed) where that is faster: 3000 bytes per round trip take minutes to refill a long path.
++static constexpr double REGROWTH_SCALE = 0.4;
+ #define CUR_DELAY_SIZE 3
+ // experiments suggest that a clock skew of 10 ms per 325 seconds
+ // is not impossible. Reset delay_base every 13 minutes. The clock
+@@ -739,6 +743,12 @@ struct UTPSocket {
+ 	// copies sent up to then share it, and so do all losses for MAX_WINDOW_DECAY.
+ 	uint64 loss_halving_send_nr;
+ 	double loss_keep_ratio;
++	// The way back to the window before the last loss, see regrown_window(). 0 bytes: none.
++	// regrowth_seconds: the round trips acked since, each scaled by how far the delay is below
++	// the target.
++	size_t regrowth_peak;
++	size_t regrowth_start;
++	double regrowth_seconds;
+ 	// The send_nr of the copy a tail loss probe replaced, while no later resend or ACK of the
+ 	// oldest packet has settled it; 0 otherwise.
+ 	uint64 probe_lost_send_nr;
+@@ -1069,6 +1079,7 @@ struct UTPSocket {
+ 				loss_cut_send_nr = cut_send_nr;
+ 			loss_halving_send_nr = cut_send_nr;
+ 			loss_keep_ratio = 0.5;
++			regrowth_peak = before;
+ 			last_rwin_decay = current_ms;
+ 		} else if (loss_keep_ratio >= 1) {
+ 			return;
+@@ -1094,6 +1105,18 @@ struct UTPSocket {
+ 		slow_start = false;
+ 		slow_start_paused = false;
+ 		ssthresh = max_window;
++		regrowth_start = max_window;
++		regrowth_seconds = 0;
++	}
++
++	// CUBIC's window (RFC 9438, 4.2): from regrowth_start fast, then slowly near regrowth_peak,
++	// where the loss was, and past it faster again.
++	[[nodiscard]] size_t regrown_window() const noexcept
++	{
++		const double scale = REGROWTH_SCALE * get_packet_size();
++		const double seconds_to_peak = std::cbrt((regrowth_peak - regrowth_start) / scale);
++		const double from_peak = regrowth_seconds - seconds_to_peak;
++		return size_t(std::max(regrowth_peak + scale * from_peak * from_peak * from_peak, 0.));
+ 	}
+ 
+ 	size_t get_header_size() const
+@@ -2276,6 +2299,7 @@ void UTPSocket::check_timeouts()
+ 						_stats.loss_cut_bytes += max_window - packet_size;
+ 					}
+ 					max_window = packet_size;
++					regrowth_peak = 0;
+ 					slow_start = true;
+ 					slow_start_paused = false;
+ 					slow_start_careful = false;
+@@ -3343,6 +3367,16 @@ int UTPSocket::apply_ccontrol(const size_t bytes_acked, const DelayCredit& credi
+ 		scaled_gain = 0;
+ 	}
+ 
++	if (scaled_gain < 0) {
++		regrowth_peak = 0; // the delay shows where the path is full
++	} else if (scaled_gain > 0 && !slow_start && regrowth_peak > regrowth_start) {
++		regrowth_seconds += window_factor * (off_target / target) * rtt_us / 1000000.;
++		const size_t regrown = regrown_window();
++		if (regrown > max_window)
++			scaled_gain = std::max(scaled_gain,
++				std::min(double(regrown - max_window), window_factor * max_window / 2));
++	}
++
+ 	size_t ledbat_cwnd;
+ 	if (scaled_gain > 0) {
+ 		// An ACK of one packet can earn less than a byte: carry the fraction to the next ACK.
+@@ -4545,6 +4579,9 @@ utp_socket*	utp_create_socket(utp_context *ctx)
+ 	conn->loss_cut_send_nr		= 0;
+ 	conn->loss_halving_send_nr	= 0;
+ 	conn->loss_keep_ratio		= 1;
++	conn->regrowth_peak			= 0;
++	conn->regrowth_start		= 0;
++	conn->regrowth_seconds		= 0;
+ 	conn->probe_lost_send_nr	= 0;
+ 	conn->probe_lost_window		= 0;
+ 	conn->undo_max_window		= 0;
+diff --git a/tests/unit/test_long_path_loss.c b/tests/unit/test_long_path_loss.c
+index a281bd9..8750f91 100644
+--- a/tests/unit/test_long_path_loss.c
++++ b/tests/unit/test_long_path_loss.c
+@@ -1,13 +1,15 @@
+ /*
+  * One loss on a long path, where the window is thousands of packets. The ACK that fills the hole
+  * covers all of them, and the next packets must not leave at once: they would overflow the queue of
+- * the path.
++ * the path. A large window then grows back along TCP's curve (CUBIC), a small one by LEDBAT's 3000
++ * bytes a round trip.
+  */
+ #include "utp_test.h"
+ 
+ #include <string.h>
+ 
+ enum { SYN_SEQ = 0x2001, UDP_MTU = 1400, KIB = 1024, MIB = 1024 * KIB };
++enum { LEDBAT_BYTES_PER_ROUND_TRIP = 3000 };
+ 
+ // Write until the window is full; how many packets went out.
+ static size_t fill_window(struct test_conn *c)
+@@ -100,9 +102,47 @@ static void check_burst(const struct test_peer *peer)
+ 	utp_destroy(c.ctx);
+ }
+ 
++static void check_regrowth(const struct test_peer *peer)
++{
++	enum { RTT_MS = 200 };
++	struct test_conn c = connected_with_window(peer, RTT_MS, 4 * MIB);
++	long const window = lose_first(&c, RTT_MS);
++	int round_trips = 0;
++	while (round_trips < 400 && round_trip(&c, RTT_MS) < window)
++		round_trips++;
++	// CUBIC's K = cbrt(packets cut / 0.4) is 15 to 19 s for windows of 4 to 8 MiB: 75 to 95 round
++	// trips. 3000 bytes a round trip would take 700.
++	test_expect(round_trips >= 60 && round_trips <= 110,
++		"%s: a large window is back after %d round trips", peer->name, round_trips);
++	utp_destroy(c.ctx);
++}
++
++static void check_small_window(const struct test_peer *peer)
++{
++	enum { RTT_MS = 50 };
++	struct test_conn c = connected_with_window(peer, RTT_MS, 64 * KIB);
++	long const half = lose_first(&c, RTT_MS) / 2;
++	int slow_start = 1;
++	while (slow_start < 10 && round_trip(&c, RTT_MS) < half)
++		slow_start++;
++	long least = LEDBAT_BYTES_PER_ROUND_TRIP, most = 0;
++	for (int i = 0; i < 40; i++) {
++		long const before = test_max_window;
++		long const grown = round_trip(&c, RTT_MS) - before;
++		least = grown < least ? grown : least;
++		most = grown > most ? grown : most;
++	}
++	test_expect(least > 0 && most <= LEDBAT_BYTES_PER_ROUND_TRIP,
++		"%s: a small window grows by LEDBAT's step (%ld to %ld bytes a round trip)", peer->name,
++		least, most);
++	utp_destroy(c.ctx);
++}
++
+ static void check_all(const struct test_peer *peer)
+ {
+ 	check_burst(peer);
++	check_regrowth(peer);
++	check_small_window(peer);
+ }
+ 
+ int main(void)

@@ -1,0 +1,45 @@
+was 16777216 16777216 8388608 8388608 
+212992 212992 212992 212992 
+buffer 212992 window 212992 line free            470.3 all  1504.7 steady  first  2.02  cpu  0.43/ 1.16  udp 27700 kernel drops 0  queue drops None lost None
+buffer 212992 window now line free               447.0 all  1283.4 steady  first  2.02  cpu  0.43/ 1.25  udp 26961 kernel drops 911  queue drops None lost None
+buffer 212992 window 6291456 line free           396.0 all   902.8 steady  first  2.02  cpu  0.41/ 1.26  udp 27218 kernel drops 1199  queue drops None lost None
+buffer 212992 qbittorrent line free               85.3 all    81.4 steady  first  1.42  cpu  3.50/ 4.67  udp 1047696 kernel drops 9488  queue drops None lost None
+buffer 212992 transmission line free              41.2 all    62.3 steady  first 10.41  cpu  2.49/ 2.46  udp 1063170 kernel drops 2655  queue drops None lost None
+buffer 212992 window 212992 line 200/100           1.9 all     2.0 steady  first  3.13  cpu  8.23/12.21  udp 85992 kernel drops 0  queue drops None lost 0
+buffer 212992 window now line 200/100              9.2 all     9.8 steady  first  3.03  cpu  3.62/ 5.51  udp 420748 kernel drops 0  queue drops None lost 0
+buffer 212992 window 6291456 line 200/100         21.4 all    23.0 steady  first  3.13  cpu  2.13/ 3.78  udp 976493 kernel drops 0  queue drops None lost 0
+buffer 212992 qbittorrent line 200/100             9.5 all     9.8 steady  first  1.52  cpu  6.24/ 6.90  udp 413322 kernel drops 0  queue drops None lost 0
+buffer 212992 transmission line 200/100            1.8 all     2.4 steady  first 10.83  cpu  9.40/ 7.72  udp 83686 kernel drops 0  queue drops None lost 0
+buffer 212992 window 212992 line 200/200           0.9 all     1.0 steady  first  4.24  cpu  7.73/17.68  udp 42250 kernel drops 0  queue drops None lost 0
+buffer 212992 window now line 200/200              4.5 all     5.0 steady  first  4.24  cpu  4.16/ 6.89  udp 205521 kernel drops 0  queue drops None lost 0
+buffer 212992 window 6291456 line 200/200         20.2 all    23.0 steady  first  4.24  cpu  2.15/ 3.84  udp 920390 kernel drops 0  queue drops None lost 0
+buffer 212992 qbittorrent line 200/200             4.7 all     5.0 steady  first  2.85  cpu  6.42/ 8.17  udp 203784 kernel drops 0  queue drops None lost 0
+buffer 212992 transmission line 200/200            0.8 all     1.2 steady  first 11.23  cpu  9.03/ 9.64  udp 38022 kernel drops 0  queue drops None lost 0
+buffer 212992 window 212992 line 1000/20           9.1 all     9.5 steady  first  2.27  cpu  2.69/ 4.50  udp 416463 kernel drops 0  queue drops None lost 0
+buffer 212992 window now line 1000/20             42.8 all    46.3 steady  first  2.27  cpu  1.47/ 3.04  udp 1063151 kernel drops 519  queue drops None lost 0
+buffer 212992 window 6291456 line 1000/20         88.2 all   102.8 steady  first  2.27  cpu  1.28/ 2.76  udp 1067387 kernel drops 113  queue drops None lost 0
+buffer 212992 qbittorrent line 1000/20            40.9 all    41.4 steady  first  1.37  cpu  3.66/ 5.24  udp 1012757 kernel drops 23  queue drops None lost 0
+buffer 212992 transmission line 1000/20            9.1 all    11.3 steady  first 10.52  cpu  5.78/ 3.57  udp 415931 kernel drops 0  queue drops None lost 0
+4194304 4194304 212992 212992 
+buffer 4194304 window 212992 line free           478.2 all  1539.2 steady  first  2.02  cpu  0.40/ 1.14  udp 27749 kernel drops 0  queue drops None lost 0
+buffer 4194304 window now line free              469.7 all  1493.1 steady  first  2.02  cpu  0.41/ 1.19  udp 24222 kernel drops 0  queue drops None lost 0
+buffer 4194304 window 6291456 line free          467.6 all  1441.3 steady  first  2.02  cpu  0.46/ 1.21  udp 24204 kernel drops 0  queue drops None lost 0
+buffer 4194304 qbittorrent line free              72.3 all    71.0 steady  first  1.37  cpu  3.39/ 4.59  udp 1052297 kernel drops 11453  queue drops None lost 0
+buffer 4194304 transmission line free             41.3 all    62.4 steady  first 10.41  cpu  2.45/ 2.30  udp 1063172 kernel drops 0  queue drops None lost 0
+buffer 4194304 window 212992 line 200/100          1.9 all     2.0 steady  first  3.13  cpu  8.50/12.12  udp 85988 kernel drops 0  queue drops None lost 0
+buffer 4194304 window now line 200/100            18.3 all    19.6 steady  first  3.13  cpu  2.34/ 4.11  udp 832901 kernel drops 0  queue drops None lost 0
+buffer 4194304 window 6291456 line 200/100        21.5 all    23.0 steady  first  3.13  cpu  2.16/ 3.83  udp 978555 kernel drops 0  queue drops None lost 0
+buffer 4194304 qbittorrent line 200/100            9.3 all     9.8 steady  first  1.53  cpu  6.43/ 7.12  udp 413454 kernel drops 0  queue drops None lost 0
+buffer 4194304 transmission line 200/100           1.8 all     2.4 steady  first 10.83  cpu  9.02/ 7.71  udp 83759 kernel drops 0  queue drops None lost 0
+buffer 4194304 window 212992 line 200/200          0.9 all     1.0 steady  first  4.24  cpu  8.10/17.68  udp 42252 kernel drops 0  queue drops None lost 0
+buffer 4194304 window now line 200/200             8.9 all     9.9 steady  first  4.24  cpu  3.36/ 5.29  udp 405414 kernel drops 0  queue drops None lost 0
+buffer 4194304 window 6291456 line 200/200        20.3 all    23.0 steady  first  4.24  cpu  2.14/ 3.79  udp 927680 kernel drops 0  queue drops None lost 0
+buffer 4194304 qbittorrent line 200/200            4.6 all     4.9 steady  first  3.04  cpu  6.98/ 8.17  udp 203928 kernel drops 0  queue drops None lost 0
+buffer 4194304 transmission line 200/200           0.8 all     1.2 steady  first 11.23  cpu  9.23/ 9.64  udp 38023 kernel drops 0  queue drops None lost 0
+buffer 4194304 window 212992 line 1000/20          9.1 all     9.5 steady  first  2.27  cpu  2.69/ 4.45  udp 416166 kernel drops 0  queue drops None lost 0
+buffer 4194304 window now line 1000/20            78.9 all    91.7 steady  first  2.27  cpu  1.29/ 2.77  udp 1063094 kernel drops 0  queue drops None lost 0
+buffer 4194304 window 6291456 line 1000/20        95.4 all   115.1 steady  first  2.27  cpu  1.23/ 2.65  udp 1063097 kernel drops 0  queue drops None lost 0
+buffer 4194304 qbittorrent line 1000/20           40.7 all    40.8 steady  first  1.42  cpu  3.67/ 5.21  udp 1012717 kernel drops 50  queue drops None lost 0
+buffer 4194304 transmission line 1000/20           9.1 all    11.4 steady  first 10.51  cpu  5.64/ 3.57  udp 416334 kernel drops 0  queue drops None lost 0
+restoring 16777216 16777216 8388608 8388608 
+16777216 16777216 8388608 8388608 

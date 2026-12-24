@@ -1,0 +1,1225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Thu, 24 Dec 2026 12:09:18 +0000
+Subject: [PATCH] feat: one congestion window for all connections of a context
+
+LEDBAT bounds the queue of one connection. A program that uploads to
+many peers sends over one uplink, and there the bounds add up: the
+smallest window is two packets, so 200 connections keep 400 packets in
+the router of a 20 Mbit/s line. A connection that starts while others
+send takes their queue for the empty path and adds its own target to
+it, and after 13 minutes of steady sending the base delay history holds
+nothing but that queue.
+
+UTP_SHARED_WINDOW sets one target for the queue of all connections
+together. A connection sends when its own window and the shared one have
+room, and those that wait take turns. Once a minute the shared window
+shrinks for a few round trips, so that every connection sees the empty
+path again. The option is off by default; a connection to a peer on
+the local network can stay out.
+
+This changes nothing on the wire and never lets a connection send more
+than BEP 29 allows it.
+---
+ ARCHITECTURE.md                 |  20 +-
+ CMakeLists.txt                  |   1 +
+ include/libutp/utp.h            |   6 +
+ src/utp_api.cpp                 |   3 +
+ src/utp_internal.cpp            | 220 ++++++++++++++++++--
+ src/utp_internal.h              |   8 +-
+ src/utp_shared_window.h         | 350 ++++++++++++++++++++++++++++++++
+ tests/unit/test_shared_window.c | 272 +++++++++++++++++++++++++
+ 8 files changed, 849 insertions(+), 31 deletions(-)
+ create mode 100644 src/utp_shared_window.h
+ create mode 100644 tests/unit/test_shared_window.c
+
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index de37d18..c5bf9ef 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -54,6 +54,7 @@ application
+ | Incoming | One received packet of one socket: ACK fields, reorder buffer, payload delivery, FIN, state changes |
+ | ACK | Acknowledged packets, selective ACKs, fast resend, spurious-timeout detection, RTT samples |
+ | Congestion control | LEDBAT: growth and decrease of the congestion window, slow start, loss cuts |
++| Shared window | One congestion window for all connections of a context, and the connections that wait for room in it |
+ | Send | Building and sending packets: data, ACK, keepalive, reset; the deferred-ACK list |
+ | Write | The application's writes, by copy and by reference, into packets |
+ | Timers | The RTO, the tail loss probe, keepalives, zero window, close delays, and the deletion of dead sockets |
+@@ -74,16 +75,17 @@ delay sample to Congestion control.
+ | From | Calls |
+ |---|---|
+ | Receive demux | Incoming, Lifecycle, Send, Callbacks |
+-| Incoming | ACK, Congestion control, MTU search, Send, Callbacks |
+-| ACK | Congestion control, MTU search, Send |
++| Incoming | ACK, Congestion control, Shared window, MTU search, Send, Callbacks |
++| ACK | Congestion control, Shared window, MTU search, Send |
++| Shared window | Send |
+ | Write | Send |
+-| Send | MTU search, Callbacks |
+-| Timers | Receive demux, ACK, Congestion control, Send, MTU search, Lifecycle, Callbacks |
++| Send | Shared window, MTU search, Callbacks |
++| Timers | Receive demux, ACK, Congestion control, Shared window, Send, MTU search, Lifecycle, Callbacks |
+ | MTU search | Callbacks |
+ | ICMP | Receive demux, MTU search, Send, Lifecycle |
+-| Lifecycle | MTU search, Send, Callbacks |
++| Lifecycle | Shared window, MTU search, Send, Callbacks |
+ | Socket state | Callbacks |
+-| Context | Lifecycle, Callbacks, Platform |
++| Context | Lifecycle, Shared window, Callbacks, Platform |
+ | Callbacks | Platform |
+ | Every area | Wire format, Socket state, Context, Support |
+ 
+@@ -98,12 +100,14 @@ Each flow starts at one function of the public API.
+   Congestion control -> payload to the application through a callback -> Send
+   for the room the ACK made. After the last datagram of one read of the UDP
+   socket, `utp_issue_deferred_acks()` sends one ACK for each socket that needs
+-  one.
++  one. With `UTP_SHARED_WINDOW` -> Shared window -> Send for the connections
++  that wait for the room the ACKs made in it.
+ - **Send:** `utp_write()`, `utp_writev()` or `utp_write_ref()` -> Write ->
+   Send while the window has room -> the sendto callback.
+ - **Timers:** `utp_check_timeouts()` -> Timers -> Receive demux to expire the
+   RST info. Then, for each socket -> Send, ACK, Congestion control or MTU
+-  search. Timers also deletes the sockets that have ended.
++  search. Timers also deletes the sockets that have ended, and Shared window
++  serves the connections that wait for it.
+ - **ICMP:** `utp_process_icmp()` -> ICMP -> Receive demux to find the socket ->
+   MTU search for packet too big, Lifecycle for a hard error, or Send for a hard
+   error on an older ACK.
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 43eecb3..8ce6dd6 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -76,6 +76,7 @@ add_library(libutp ${LIBUTP_LIBRARY_TYPE}
+     src/utp_internal.h
+     src/utp_packedsockaddr.cpp
+     src/utp_packedsockaddr.h
++    src/utp_shared_window.h
+     src/utp_templates.h
+     src/utp_utils.cpp
+     src/utp_utils.h
+diff --git a/include/libutp/utp.h b/include/libutp/utp.h
+index 81a54f0..bd6dd43 100644
+--- a/include/libutp/utp.h
++++ b/include/libutp/utp.h
+@@ -150,6 +150,12 @@ enum {
+ 	UTP_TARGET_DELAY,
+ 	UTP_ICMP_SOFT,		// socket only: while connecting, utp_process_icmp() takes no ICMP error as the end of the connection
+ 	UTP_WRITE_REF,	// socket only: 1 before the first stream byte makes the socket write by reference; see utp_write_ref()
++	// Context: hold the queue that all connections together make to this many microseconds, with
++	// one congestion window for all of them; 0, the default, leaves each connection to its own
++	// window. Connections that wait for room in it send from utp_issue_deferred_acks() and
++	// utp_check_timeouts(). Socket: 0 leaves the connection out, for a peer that is not behind
++	// the same bottleneck; 1 is the default.
++	UTP_SHARED_WINDOW,
+ 
+ 	UTP_ARRAY_SIZE	// must be last
+ };
+diff --git a/src/utp_api.cpp b/src/utp_api.cpp
+index 79ecbbc..b44e5b0 100644
+--- a/src/utp_api.cpp
++++ b/src/utp_api.cpp
+@@ -74,6 +74,9 @@ struct_utp_context::struct_utp_context()
+ 	, floor_ms(false)
+ 	, floor_us(false)
+ 	, last_utp_socket(NULL)
++	, first_waiting(NULL)
++	, last_waiting(NULL)
++	, waiting_count(0)
+ 	, log_normal(false)
+ 	, log_mtu(false)
+ 	, log_debug(false)
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index b850e76..4a917d0 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -515,7 +515,9 @@ struct DelayHist {
+ 		delay_base += offset;
+ 	}
+ 
+-	void add_sample(const uint32 sample, uint64 current_ms)
++	// `standing_queue`: how much of the first sample is known to be queue and not the path.
++	// Returns by how much the sample lowered the base.
++	uint32 add_sample(const uint32 sample, uint64 current_ms, uint32 standing_queue = 0)
+ 	{
+ 		// The two clocks (in the two peers) are assumed not to
+ 		// progress at the exact same rate. They are assumed to be
+@@ -562,10 +564,10 @@ struct DelayHist {
+ 			// everything with this sample.
+ 			for (size_t i = 0; i < DELAY_BASE_HISTORY; i++) {
+ 				// if we don't have a value, set it to the current sample
+-				delay_base_hist[i] = sample;
++				delay_base_hist[i] = sample - standing_queue;
+ 				continue;
+ 			}
+-			delay_base = sample;
++			delay_base = sample - standing_queue;
+ 			delay_base_initialized = true;
+ 		}
+ 
+@@ -575,10 +577,12 @@ struct DelayHist {
+ 			delay_base_hist[delay_base_idx] = sample;
+ 		}
+ 
++		uint32 fell = 0;
+ 		// is sample lower than delay_base? If so, update delay_base
+ 		if (wrapping_compare_less(sample, delay_base, TIMESTAMP_MASK)) {
+ 			// sample is smaller than the current delay_base
+ 			// update it
++			fell = delay_base - sample;
+ 			delay_base = sample;
+ 		}
+ 
+@@ -605,6 +609,12 @@ struct DelayHist {
+ 					delay_base = delay_base_hist[i];
+ 			}
+ 		}
++		return fell;
++	}
++
++	[[nodiscard]] uint32 newest() const
++	{
++		return cur_delay_hist[(cur_delay_idx + CUR_DELAY_SIZE - 1) % CUR_DELAY_SIZE];
+ 	}
+ 
+ 	uint32 get_value()
+@@ -628,6 +638,11 @@ struct UTPSocket {
+ 	utp_context *ctx;
+ 
+ 	int ida; //for ack socket list
++	bool shares_window; // UTP_SHARED_WINDOW
++	bool waits_for_room; // in the context's list of waiting connections, between these two
++	UTPSocket *waiting_before;
++	UTPSocket *waiting_after;
++	size_t room_turn; // the bytes this connection may send while others wait
+ 	socklen_t peer_sockaddr_len; // here rather than beside peer_sockaddr: fills the hole before cur_window
+ 
+ 	uint16 retransmit_count;
+@@ -1102,6 +1117,15 @@ struct UTPSocket {
+ 	bool is_full(int bytes = -1, bool resend = false);
+ 	// Mark the socket writable if the window has room again
+ 	void notify_writable();
++	// cur_window and the context's shared window count the same packets
++	void add_in_flight(size_t bytes);
++	void remove_in_flight(size_t bytes);
++	// The bytes the shared window lets this connection send
++	[[nodiscard]] size_t shared_room(bool resend) const noexcept;
++	bool must_wait_for_room(size_t bytes, bool resend);
++	void wait_for_room();
++	void stop_waiting();
++	void set_shares_window(bool shares);
+ 	// the most bytes in flight: the congestion window, the peer's receive
+ 	// window and opt_sndbuf. Not std::min() over an initializer list: that puts
+ 	// the values in an array on the stack, and GCC then keeps is_full() out of line.
+@@ -1419,10 +1443,10 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
+ 	uint64 const cur_time = utp_socket_milliseconds(ctx, this);
+ 
+ 	if (pkt->transmissions == 0 || pkt->need_resend) {
+-		cur_window += pkt->payload;
++		add_in_flight(pkt->payload);
+ 	} else {
+ 		// a fast resend of the probe goes out without the padding
+-		cur_window -= pkt->padding;
++		remove_in_flight(pkt->padding);
+ 	}
+ 	pkt->padding = 0;
+ 	inflight_peak = std::max(inflight_peak, cur_window);
+@@ -1507,7 +1531,7 @@ void UTPSocket::send_packet(OutgoingPacket *pkt)
+ 	assert(((PacketFormatV1*)probe)->ext == 0);
+ 	((PacketFormatV1*)probe)->ext = UTP_EXT_BITS;
+ 	pkt->padding = probe_size - pkt->length;
+-	cur_window += pkt->padding;
++	add_in_flight(pkt->padding);
+ 	inflight_peak = std::max(inflight_peak, cur_window);
+ 	byte *p = write_padding(probe + header_size, pkt->padding);
+ 	// a packet written by reference holds no payload: it goes by reference after the padding
+@@ -1638,10 +1662,86 @@ bool UTPSocket::is_full(int bytes, bool resend)
+ 		set_send_limit(!lone_probe_waits && max_send == max_window_user ? SEND_LIMIT_RWND : SEND_LIMIT_CWND);
+ 		return true;
+ 	}
++
++	// last_maxed_out_window stays: this connection did not fill its own window, which must not grow
++	if (must_wait_for_room((size_t)bytes, resend)) {
++		set_send_limit(SEND_LIMIT_CWND);
++		return true;
++	}
+ 	set_send_limit(SEND_LIMIT_APP);
+ 	return false;
+ }
+ 
++void UTPSocket::add_in_flight(size_t bytes)
++{
++	cur_window += bytes;
++	if (!shares_window) return;
++	ctx->shared_window.on_sent(bytes, utp_socket_microseconds(ctx, this));
++	room_turn -= std::min(room_turn, bytes);
++}
++
++void UTPSocket::remove_in_flight(size_t bytes)
++{
++	assert(cur_window >= bytes);
++	cur_window -= bytes;
++	if (shares_window) ctx->shared_window.on_left(bytes, utp_socket_microseconds(ctx, this));
++}
++
++size_t UTPSocket::shared_room(bool resend) const noexcept
++{
++	if (!shares_window || !ctx->shared_window.is_on()) return std::numeric_limits<size_t>::max();
++	const size_t room = ctx->shared_window.room(get_packet_size());
++	const bool others_wait = ctx->waiting_count > (waits_for_room ? 1U : 0U);
++	return resend || !others_wait ? room : std::min(room, room_turn);
++}
++
++// Whether a packet of this size has to wait for the shared window. It then has its place among
++// the connections that wait.
++bool UTPSocket::must_wait_for_room(size_t bytes, bool resend)
++{
++	if (bytes <= shared_room(resend)) {
++		if (!resend) stop_waiting();
++		return false;
++	}
++	SharedWindow &shared = ctx->shared_window;
++	if (bytes > shared.room(get_packet_size())) shared.on_held_back();
++	wait_for_room();
++	return true;
++}
++
++// Take the last place of the connections that wait for the shared window
++void UTPSocket::wait_for_room()
++{
++	if (waits_for_room) return;
++	waits_for_room = true;
++	room_turn = 0;
++	waiting_before = ctx->last_waiting;
++	waiting_after = NULL;
++	(waiting_before ? waiting_before->waiting_after : ctx->first_waiting) = this;
++	ctx->last_waiting = this;
++	++ctx->waiting_count;
++}
++
++void UTPSocket::stop_waiting()
++{
++	if (!waits_for_room) return;
++	waits_for_room = false;
++	(waiting_before ? waiting_before->waiting_after : ctx->first_waiting) = waiting_after;
++	(waiting_after ? waiting_after->waiting_before : ctx->last_waiting) = waiting_before;
++	--ctx->waiting_count;
++}
++
++void UTPSocket::set_shares_window(bool shares)
++{
++	if (shares == shares_window) return;
++	stop_waiting();
++	shares_window = shares;
++	if (shares)
++		ctx->shared_window.on_sent(cur_window, utp_socket_microseconds(ctx, this));
++	else
++		ctx->shared_window.on_left(cur_window, utp_socket_microseconds(ctx, this));
++}
++
+ bool UTPSocket::is_beyond_window(size_t length)
+ {
+ 	// after a close nothing is read
+@@ -1989,6 +2089,13 @@ void UTPSocket::check_timeouts()
+ 
+ 	if (state != CS_DESTROY) flush_packets();
+ 
++	// Its packets wait for the shared window, and none was sent: no ACK is late.
++	if (waits_for_room && cur_window_packets > 0 && cur_window == 0) {
++		const OutgoingPacket *oldest = (OutgoingPacket*)outbuf.get(seq_nr - cur_window_packets);
++		if (oldest != NULL && oldest->transmissions == 0)
++			rto_timeout = ctx->current_ms + retransmit_timeout;
++	}
++
+ 	switch (state) {
+ 	case CS_SYN_SENT:
+ 	case CS_SYN_RECV:
+@@ -2161,8 +2268,7 @@ void UTPSocket::check_timeouts()
+ 				OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+ 				if (pkt == 0 || pkt->transmissions == 0 || pkt->need_resend) continue;
+ 				pkt->need_resend = true;
+-				assert(cur_window >= pkt->payload + pkt->padding);
+-				cur_window -= pkt->payload + pkt->padding;
++				remove_in_flight(pkt->payload + pkt->padding);
+ 				pkt->padding = 0;
+ 			}
+ 
+@@ -2646,7 +2752,7 @@ void UTPSocket::undo_spurious_timeout(bool oldest_acked, uint32 peer_time, uint3
+ 		OutgoingPacket *pkt = (OutgoingPacket*)outbuf.get(seq_nr - i - 1);
+ 		if (pkt == NULL || !pkt->need_resend) continue;
+ 		pkt->need_resend = false;
+-		cur_window += pkt->payload;
++		add_in_flight(pkt->payload);
+ 	}
+ }
+ 
+@@ -2776,10 +2882,7 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
+ 	// if need_resend is set, this packet has already
+ 	// been considered timed-out, and is not included in
+ 	// the cur_window anymore
+-	if (!pkt->need_resend) {
+-		assert(cur_window >= pkt->payload + pkt->padding);
+-		cur_window -= pkt->payload + pkt->padding;
+-	}
++	if (!pkt->need_resend) remove_in_flight(pkt->payload + pkt->padding);
+ 	free_packet(ctx, pkt);
+ 	retransmit_count = 0;
+ 	timeout_resent = false;
+@@ -2889,8 +2992,9 @@ void UTPSocket::resend_lost_packets(const uint16 reported_end, const uint64 cut_
+ 		// resends it once the window has room.
+ 		pkt->need_resend = true;
+ 		pkt->missing_reported = true;
+-		assert(cur_window >= pkt->payload + pkt->padding);
+-		cur_window -= pkt->payload + pkt->padding;
++		if (shares_window && pkt != mtu_probe)
++			ctx->shared_window.on_lost(pkt->payload);
++		remove_in_flight(pkt->payload + pkt->padding);
+ 		pkt->padding = 0;
+ 		if (lost++ == 0)
+ 			first_lost = v;
+@@ -3618,8 +3722,11 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 	// hasn't received a sample from us yet, and doesn't
+ 	// know what it is. We can't update out history unless
+ 	// we have a true measured sample
++	uint32 base_fell = 0;
+ 	if (actual_delay != 0) {
+-		conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms);
++		SharedWindow const &shared = conn->ctx->shared_window;
++		base_fell = conn->our_hist.add_sample(actual_delay, conn->ctx->current_ms,
++			conn->shares_window ? shared.standing_queue() : 0);
+ 
+ 		// this is keeping an average of the delay samples
+ 		// we've recevied within the last 5 seconds. We sum
+@@ -3883,7 +3990,7 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 		if (conn->cur_window_packets == 1) {
+ 			OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(conn->seq_nr - 1);
+ 			// do we still have quota?
+-			if (pkt->transmissions == 0) {
++			if (pkt->transmissions == 0 && !conn->must_wait_for_room(pkt->payload, false)) {
+ 				conn->send_packet(pkt);
+ 			}
+ 		}
+@@ -3974,9 +4081,15 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 	// or skip the update if there is no round trip yet.
+ 	// After the loss checks above: an ACK that shows a loss cuts the window, not grows it.
+ 	if (actual_delay != 0 && acked_bytes >= 1
+-		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt))
+-		delay_sample_ms = conn->apply_ccontrol(acked_bytes, credit, actual_delay,
+-			min_rtt != std::numeric_limits<int64_t>::max() ? min_rtt : int64(conn->rtt_us));
++		&& (min_rtt != std::numeric_limits<int64_t>::max() || conn->got_rtt)) {
++		const int64_t round_trip = min_rtt != std::numeric_limits<int64_t>::max()
++			? min_rtt : int64(conn->rtt_us);
++		delay_sample_ms = conn->apply_ccontrol(acked_bytes, credit, actual_delay, round_trip);
++		if (conn->shares_window) {
++			const int64_t queue = std::min<int64_t>(conn->our_hist.newest(), round_trip);
++			conn->ctx->shared_window.on_delay((uint32)queue, acked_bytes, base_fell);
++		}
++	}
+ 
+ 	if (delay_sample_ms >= 0)
+ 		utp_call_on_delay_sample(conn->ctx, conn, delay_sample_ms);
+@@ -4267,6 +4380,8 @@ UTPSocket::~UTPSocket()
+ 
+ 	// remove the socket from ack_sockets if it was there also
+ 	removeSocketFromAckList(this);
++	stop_waiting();
++	if (shares_window) ctx->shared_window.on_left(cur_window, utp_socket_microseconds(ctx, this));
+ 
+ 	// Free all memory occupied by the socket object.
+ 	drop_reorder_payload();
+@@ -4446,6 +4561,11 @@ utp_socket*	utp_create_socket(utp_context *ctx)
+ 	conn->inbuf.elements		= (void**)calloc(16, sizeof(void*));
+ 	conn->ida					= -1;	// set the index of every new socket in ack_sockets to
+ 										// -1, which also means it is not in ack_sockets yet
++	conn->shares_window			= true;
++	conn->waits_for_room		= false;
++	conn->waiting_before		= NULL;
++	conn->waiting_after			= NULL;
++	conn->room_turn				= 0;
+ 
+ 	memset(conn->extensions, 0, sizeof(conn->extensions));
+ 
+@@ -4478,6 +4598,11 @@ int utp_context_set_option(utp_context *ctx, int opt, int val)
+ 			ctx->target_delay = val;
+ 			return 0;
+ 
++    	case UTP_SHARED_WINDOW:
++			if (val < 0) return -1;
++			ctx->shared_window.set_target((uint32)val);
++			return 0;
++
+ 		case UTP_SNDBUF:
+ 			assert(val >= 1);
+ 			ctx->opt_sndbuf = val;
+@@ -4501,6 +4626,7 @@ int utp_context_get_option(utp_context *ctx, int opt)
+     	case UTP_LOG_MTU:		return ctx->log_mtu    ? 1 : 0;
+     	case UTP_LOG_DEBUG:		return ctx->log_debug  ? 1 : 0;
+     	case UTP_TARGET_DELAY:	return ctx->target_delay;
++    	case UTP_SHARED_WINDOW:	return (int)ctx->shared_window.target();
+ 		case UTP_SNDBUF:		return ctx->opt_sndbuf;
+ 		case UTP_RCVBUF:		return ctx->opt_rcvbuf;
+ 	}
+@@ -4529,6 +4655,10 @@ int utp_setsockopt(UTPSocket* conn, int opt, int val)
+ 		conn->target_delay = val;
+ 		return 0;
+ 
++	case UTP_SHARED_WINDOW:
++		conn->set_shares_window(val != 0);
++		return 0;
++
+ 	case UTP_ICMP_SOFT:
+ 		conn->icmp_soft = val ? true : false;
+ 		return 0;
+@@ -4552,6 +4682,7 @@ int utp_getsockopt(UTPSocket* conn, int opt)
+ 		case UTP_SNDBUF:		return conn->opt_sndbuf;
+ 		case UTP_RCVBUF:		return conn->opt_rcvbuf;
+ 		case UTP_TARGET_DELAY:	return conn->target_delay;
++		case UTP_SHARED_WINDOW:	return conn->shares_window;
+ 		case UTP_ICMP_SOFT:		return conn->icmp_soft ? 1 : 0;
+ 		case UTP_WRITE_REF:		return conn->write_ref;
+ 	}
+@@ -5296,7 +5427,8 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
+ 		if (num_to_send == packet_size && bytes >= 2 * packet_size && conn->sends_each_new_packet()) {
+ 			// is_full(num_to_send) just returned false: the window has room for a packet, and
+ 			// the send queue a free slot past the one kept for the FIN
+-			const size_t room = (conn->max_send() - conn->cur_window) / packet_size;
++			const size_t own_room = conn->max_send() - conn->cur_window;
++			const size_t room = std::min(own_room, conn->shared_room(false)) / packet_size;
+ 			// is_full() counts written packets, so flush_packets() does not send the packet
+ 			// that takes the last slot. Leave that packet to a pass of its own.
+ 			const size_t slots = conn->max_packets_in_flight() - 2 - conn->cur_window_packets;
+@@ -5365,6 +5497,43 @@ void utp_read_drained(utp_socket *conn)
+ 	}
+ }
+ 
++// End the round of the shared window if it is over, and let the connections that wait for the
++// window send into the room it has, the longest wait first.
++static void utp_serve_waiting(utp_context *ctx)
++{
++	// A turn is at least what the line carries in this time. With turns of one packet, each
++	// datagram on a fast line would go to a different peer, and no batch could leave in one call.
++	constexpr uint64 TURN_US = 1000;
++
++	SharedWindow &shared = ctx->shared_window;
++	if (shared.round_is_over()) shared.end_round(utp_socket_microseconds(ctx, NULL));
++	if (ctx->first_waiting == NULL) return;
++
++	size_t room = shared.room(ctx->first_waiting->get_packet_size());
++	// Each connection gets one turn, and more while a turn still sends something.
++	size_t unused_turns = 0;
++	while (ctx->first_waiting != NULL && unused_turns < ctx->waiting_count) {
++		UTPSocket *conn = ctx->first_waiting;
++		const size_t packet_size = conn->get_packet_size();
++		if (room < packet_size) return;
++		const size_t share = std::max(room / ctx->waiting_count, shared.carried_in(TURN_US));
++		const size_t turn = std::min(std::max(packet_size, share), room);
++		const size_t sent_before = shared.sent();
++		conn->stop_waiting();
++		conn->room_turn = turn;
++		if (conn->state == CS_DESTROY) continue;
++		// Both can bring it back to the end of the list.
++		conn->flush_packets();
++		conn->notify_writable();
++
++		size_t used = shared.sent() - sent_before;
++		// A connection that became writable may be written to after this call: keep its turn.
++		if (conn->state == CS_CONNECTED && !conn->waits_for_room) used = std::max(used, turn);
++		room -= std::min(room, used);
++		unused_turns = used == 0 ? unused_turns + 1 : 0;
++	}
++}
++
+ // Should be called each time the UDP socket is drained
+ void utp_issue_deferred_acks(utp_context *ctx)
+ {
+@@ -5379,6 +5548,10 @@ void utp_issue_deferred_acks(utp_context *ctx)
+ 		conn->send_ack();
+ 		i--;
+ 	}
++	if (ctx->first_waiting != NULL || ctx->shared_window.round_is_over()) {
++		utp_update_clock(ctx, NULL);
++		utp_serve_waiting(ctx);
++	}
+ }
+ 
+ // Should be called every 100ms
+@@ -5389,8 +5562,10 @@ void utp_check_timeouts(utp_context *ctx)
+ 
+ 	utp_update_clock(ctx, NULL);
+ 
+-	if (ctx->current_ms - ctx->last_check < TIMEOUT_CHECK_INTERVAL)
++	if (ctx->current_ms - ctx->last_check < TIMEOUT_CHECK_INTERVAL) {
++		utp_serve_waiting(ctx);
+ 		return;
++	}
+ 
+ 	ctx->last_check = ctx->current_ms;
+ 
+@@ -5412,6 +5587,7 @@ void utp_check_timeouts(utp_context *ctx)
+ 			return conn->state == CS_DESTROY;
+ 		}
+ 	);
++	utp_serve_waiting(ctx);
+ }
+ 
+ int utp_context_hold_time(utp_context *ctx)
+diff --git a/src/utp_internal.h b/src/utp_internal.h
+index 7672b5d..afe137a 100644
+--- a/src/utp_internal.h
++++ b/src/utp_internal.h
+@@ -37,6 +37,7 @@
+ #include "utp_callbacks.h"
+ #include "utp_templates.h"
+ #include "utp_packedsockaddr.h"
++#include "utp_shared_window.h"
+ 
+ // Check the arguments of a printf-like function. `format` and `first` are the positions of the
+ // format string and of its first argument; `this` is argument 1 of a member function.
+@@ -197,7 +198,12 @@ struct struct_utp_context {
+ 	UTPSocket *last_utp_socket;
+ 	std::vector<UTPSocket*> ack_sockets;
+ 	std::vector<RST_Info> rst_info;
+-	UTPSocketHT utp_sockets;
++	SharedWindow shared_window;
++	// The connections that wait for room in it, the longest wait first
++	UTPSocket *first_waiting;
++	UTPSocket *last_waiting;
++	size_t waiting_count;
++	UTPSocketHT utp_sockets; // its sockets use the members above until they are deleted
+ 	size_t target_delay;
+ 	size_t opt_sndbuf;
+ 	size_t opt_rcvbuf;
+diff --git a/src/utp_shared_window.h b/src/utp_shared_window.h
+new file mode 100644
+index 0000000..3fe9582
+--- /dev/null
++++ b/src/utp_shared_window.h
+@@ -0,0 +1,350 @@
++/*
++ * Copyright (c) 2010-2013 BitTorrent, Inc.
++ *
++ * Permission is hereby granted, free of charge, to any person obtaining a copy
++ * of this software and associated documentation files (the "Software"), to deal
++ * in the Software without restriction, including without limitation the rights
++ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++ * copies of the Software, and to permit persons to whom the Software is
++ * furnished to do so, subject to the following conditions:
++ *
++ * The above copyright notice and this permission notice shall be included in
++ * all copies or substantial portions of the Software.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
++ * THE SOFTWARE.
++ */
++
++#ifndef __UTP_SHARED_WINDOW_H__
++#define __UTP_SHARED_WINDOW_H__
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <algorithm>
++#include <limits>
++
++// One congestion window for all connections of a context that share it (UTP_SHARED_WINDOW).
++//
++// Each connection's own window keeps the queue on its path near the target delay. The queue that
++// all of them make together has no such bound:
++//   - Each connection may have two packets in flight, whatever the queue is. 200 connections fill
++//     the queue of a home uplink with that alone.
++//   - A connection that starts while a queue stands takes that queue for the empty line.
++// This window counts the bytes in flight of all of them and holds the sum to one target. It only
++// takes away: a connection sends when its own window and this one have room.
++//
++// It works in rounds of about one round trip: a round ends when as many bytes have left the
++// network as were in flight at its start.
++class SharedWindow
++{
++public:
++	static constexpr size_t FULL_PACKET = 1500;
++	// Where all connections together start: ten packets, as one TCP connection does (RFC 6928).
++	static constexpr size_t INITIAL_SIZE = 10 * FULL_PACKET;
++	// What they may always have in flight: MIN_CWND of RFC 6817.
++	static constexpr size_t SMALLEST_SIZE = 2 * FULL_PACKET;
++
++	// The queue to aim at, in microseconds; 0 turns the window off. The bytes in flight are counted
++	// either way, so that it can be turned on at any time.
++	void set_target(uint32_t target_us)
++	{
++		if (target_us != 0 && target_ == 0) start_over();
++		if (target_us == 0) round_open_ = false;
++		target_ = target_us;
++	}
++
++	uint32_t target() const { return target_; }
++	bool is_on() const { return target_ != 0; }
++	// All bytes sent so far
++	size_t sent() const { return sent_; }
++
++	// The bytes that may be sent now. With nothing in flight one packet always may: no ACK would
++	// come to make room for it.
++	size_t room(size_t packet) const
++	{
++		if (!is_on()) return std::numeric_limits<size_t>::max();
++		if (in_flight_ == 0) return std::max(size_, packet);
++		return size_ > in_flight_ ? size_ - in_flight_ : 0;
++	}
++
++	// The bytes the line carries in `us` microseconds, by the last round.
++	size_t carried_in(uint64_t us) const
++	{
++		return round_us_ == 0 ? 0 : (size_t)(size_ * us / round_us_);
++	}
++
++	void on_sent(size_t bytes, uint64_t now_us)
++	{
++		if (in_flight_ == 0 && now_us > last_left_us_ + PAUSE_US) start_over();
++		in_flight_ += bytes;
++		sent_ += bytes;
++		most_in_flight_ = std::max(most_in_flight_, in_flight_);
++		if (is_on() && !round_open_) open_round(now_us);
++	}
++
++	// `bytes` are no longer in flight: acknowledged, lost, or their connection ended.
++	void on_left(size_t bytes, uint64_t now_us)
++	{
++		in_flight_ -= std::min(bytes, in_flight_);
++		to_leave_ -= std::min(bytes, to_leave_);
++		last_left_us_ = now_us;
++	}
++
++	// Of the bytes that left, these were lost while others arrived.
++	void on_lost(size_t bytes) { lost_ += bytes; }
++
++	// A connection had data to send, and this window had no room for it.
++	void on_held_back() { held_back_ = true; }
++
++	// An ACK for `bytes` came with a sample of the queue. `base_fell_us` is by how much it lowered
++	// the connection's shortest delay so far: a queue that the connection had not seen.
++	void on_delay(uint32_t queue_us, size_t bytes, uint32_t base_fell_us)
++	{
++		if (!is_on()) return;
++		samples_.add(queue_us, bytes, target_);
++		base_fell_ = std::max(base_fell_, base_fell_us);
++		if (phase_ == FAST_START) {
++			if (shows_a_queue(queue_us))
++				stop_fast_start(queue_us);
++			else if (held_back_)
++				size_ += bytes;
++		} else if (phase_ == REFILLING) {
++			size_ = std::min(size_ + bytes, size_before_drain_);
++			if (size_ == size_before_drain_) phase_ = STEADY;
++		}
++	}
++
++	bool round_is_over() const { return round_open_ && to_leave_ == 0; }
++
++	// Take what the round showed into account and start the next one.
++	void end_round(uint64_t now_us)
++	{
++		round_us_ = std::max<uint64_t>(now_us - round_start_us_, 1);
++		adjust(now_us);
++		samples_ = Samples();
++		base_fell_ = 0;
++		lost_ = 0;
++		held_back_ = false;
++		most_in_flight_ = in_flight_;
++		round_open_ = false;
++		if (in_flight_ != 0) open_round(now_us);
++	}
++
++	// The queue that stands now and is in the first sample of a new connection. While the size
++	// changes fast, 0: the next drain corrects a connection's base that is too long, but one that
++	// is too short stays for 13 minutes.
++	uint32_t standing_queue() const { return is_on() && phase_ == STEADY ? queue_ : 0; }
++
++private:
++	// After this long with nothing in flight, the window starts over.
++	static constexpr uint64_t PAUSE_US = 1000 * 1000;
++	// How often the queue is emptied, so that every connection finds the delay of the empty line. A
++	// connection keeps the shortest delay of each minute.
++	static constexpr uint64_t DRAIN_EVERY_US = 60 * 1000 * 1000;
++	// The connections of a fast start came while its queue grew.
++	static constexpr uint64_t FIRST_DRAIN_US = 5 * 1000 * 1000;
++	static constexpr int DRAIN_ROUNDS = 8;
++	// Differences below this are the noise of a sample.
++	static constexpr uint32_t NOISE_US = 1000;
++	// How long the size at which packets were lost counts.
++	static constexpr uint64_t LOSS_MEMORY_US = 10 * 1000 * 1000;
++	// So many samples in a row above a quarter of the target end the fast start: HyStart's rule
++	// (RFC 9406, N_RTT_SAMPLE).
++	static constexpr int SAMPLES_IN_A_ROW = 8;
++
++	enum Phase {
++		FAST_START, // doubles each round, until a queue shows
++		STEADY,     // follows the queue
++		DRAINING,   // below the line's rate, until the queue is empty
++		REFILLING   // back to the size before the drain
++	};
++
++	// The queue samples of a round, weighed by the bytes they came for.
++	class Samples
++	{
++	public:
++		void add(uint32_t queue_us, size_t bytes, uint32_t target)
++		{
++			const uint32_t step = std::max<uint32_t>(target / 16, 1);
++			Bucket &bucket = buckets_[std::min<uint32_t>(queue_us / step, BUCKETS - 1)];
++			bucket.shortest = bucket.bytes == 0 ? queue_us : std::min(bucket.shortest, queue_us);
++			bucket.bytes += bytes;
++			bytes_ += bytes;
++		}
++
++		bool is_empty() const { return bytes_ == 0; }
++
++		// The queue that seven eighths of the bytes met at least. Peers differ in what their own
++		// lines and clocks add to a sample, but the queue on our line is in every one of them.
++		uint32_t low() const
++		{
++			size_t below = 0;
++			for (const Bucket &bucket : buckets_) {
++				below += bucket.bytes;
++				if (below > bytes_ / 8) return bucket.shortest;
++			}
++			return 0;
++		}
++
++	private:
++		// A sixteenth of the target each: four targets are far too much, whatever the value.
++		static constexpr uint32_t BUCKETS = 64;
++		struct Bucket {
++			size_t bytes = 0;
++			uint32_t shortest = 0;
++		};
++		Bucket buckets_[BUCKETS];
++		size_t bytes_ = 0;
++	};
++
++	void start_over()
++	{
++		phase_ = FAST_START;
++		size_ = INITIAL_SIZE;
++		size_at_loss_ = 0;
++		queue_ = 0;
++		samples_in_a_row_ = 0;
++		next_drain_us_ = 0;
++		is_settling_ = false;
++		most_in_flight_ = in_flight_;
++	}
++
++	void open_round(uint64_t now_us)
++	{
++		round_open_ = true;
++		round_start_us_ = now_us;
++		to_leave_ = in_flight_;
++	}
++
++	void set_size(size_t size) { size_ = std::max(size, SMALLEST_SIZE); }
++
++	bool shows_a_queue(uint32_t queue_us)
++	{
++		samples_in_a_row_ = queue_us >= target_ / 4 ? samples_in_a_row_ + 1 : 0;
++		return samples_in_a_row_ >= SAMPLES_IN_A_ROW;
++	}
++
++	// The packets that met this queue left one round trip ago, when half as many were in flight.
++	void stop_fast_start(uint32_t queue_us)
++	{
++		phase_ = STEADY;
++		queue_ = queue_us;
++		set_size(std::min(size_, most_in_flight_) / 2);
++		is_settling_ = true;
++	}
++
++	void adjust(uint64_t now_us)
++	{
++		const uint32_t queue_before = queue_;
++		if (!samples_.is_empty()) queue_ = samples_.low();
++		if (next_drain_us_ == 0 && phase_ == STEADY) next_drain_us_ = now_us + FIRST_DRAIN_US;
++
++		// The packets of this round left before the last change.
++		if (is_settling_) {
++			is_settling_ = false;
++			return;
++		}
++		// Packets of all connections lost at once: the line's queue is shorter than the target, or
++		// another sender fills it. Single losses are their connection's own business.
++		if (lost_ >= std::max(most_in_flight_ / 16, SMALLEST_SIZE)) {
++			phase_ = STEADY;
++			size_at_loss_ = size_;
++			loss_us_ = now_us;
++			set_size(size_ - size_ / 4);
++			is_settling_ = true;
++			return;
++		}
++		if (samples_.is_empty()) return;
++		if (phase_ == DRAINING)
++			keep_draining(queue_before);
++		else if (phase_ == STEADY && now_us >= next_drain_us_)
++			start_draining(now_us);
++		else if (phase_ == STEADY)
++			steer(now_us);
++	}
++
++	// Half of the step that brings the queue to the target: the samples are one round old.
++	void steer(uint64_t now_us)
++	{
++		if (queue_ > target_) {
++			const size_t used = std::min(size_, most_in_flight_);
++			const uint64_t too_much = used * (uint64_t)(queue_ - target_) / round_us_ / 2;
++			set_size(used - (size_t)std::min<uint64_t>(too_much, used / 2));
++			return;
++		}
++		if (!held_back_) {
++			// The connections do not fill the window. Keep it near what they use, so that they
++			// cannot all start to send into a large one.
++			const size_t enough = 2 * std::max(most_in_flight_, INITIAL_SIZE);
++			if (size_ > enough) set_size(size_ - (size_ - enough) / 8);
++			return;
++		}
++		const uint64_t missing = size_ * (uint64_t)(target_ - queue_) / round_us_ / 2;
++		size_t step = (size_t)std::min<uint64_t>(missing, size_ / 8);
++		if (now_us < loss_us_ + LOSS_MEMORY_US && size_ >= size_at_loss_ - size_at_loss_ / 10)
++			step = std::min(step, std::max(size_ / 64, FULL_PACKET));
++		size_ += step;
++	}
++
++	void start_draining(uint64_t now_us)
++	{
++		next_drain_us_ = now_us + DRAIN_EVERY_US;
++		// A queue far above the target is another sender's: a smaller window would not empty it.
++		if (queue_ > 2 * target_) return;
++		phase_ = DRAINING;
++		drain_rounds_left_ = DRAIN_ROUNDS;
++		size_before_drain_ = size_;
++		const uint64_t queued_us = std::min<uint64_t>(queue_, round_us_ / 2);
++		const size_t without_queue = (size_t)(size_ * (round_us_ - queued_us) / round_us_);
++		set_size(without_queue - without_queue / 4);
++		is_settling_ = true;
++	}
++
++	void keep_draining(uint32_t queue_before)
++	{
++		const bool is_empty = queue_ < target_ / 8;
++		const bool still_falls = queue_ + NOISE_US < queue_before;
++		const bool found_shorter_base = base_fell_ >= NOISE_US;
++		if (--drain_rounds_left_ > 0 && (found_shorter_base || (!is_empty && still_falls)))
++			set_size(size_ - size_ / 4);
++		else
++			phase_ = REFILLING;
++	}
++
++	uint32_t target_ = 0;
++	size_t in_flight_ = 0;
++	size_t sent_ = 0;
++	size_t size_ = INITIAL_SIZE;
++	Phase phase_ = FAST_START;
++	uint32_t queue_ = 0; // of the last round with samples
++	bool is_settling_ = false;
++	uint64_t last_left_us_ = 0;
++
++	// The round
++	bool round_open_ = false;
++	uint64_t round_start_us_ = 0;
++	uint64_t round_us_ = 0; // the length of the last one
++	size_t to_leave_ = 0;   // bytes that leave the network before it ends
++	size_t most_in_flight_ = 0;
++	size_t lost_ = 0;
++	bool held_back_ = false;
++	uint32_t base_fell_ = 0;
++	Samples samples_;
++
++	int samples_in_a_row_ = 0; // of the fast start, with a queue
++
++	size_t size_at_loss_ = 0;
++	uint64_t loss_us_ = 0;
++
++	uint64_t next_drain_us_ = 0;
++	int drain_rounds_left_ = 0;
++	size_t size_before_drain_ = 0;
++};
++
++#endif //__UTP_SHARED_WINDOW_H__
+diff --git a/tests/unit/test_shared_window.c b/tests/unit/test_shared_window.c
+new file mode 100644
+index 0000000..f440453
+--- /dev/null
++++ b/tests/unit/test_shared_window.c
+@@ -0,0 +1,272 @@
++/*
++ * UTP_SHARED_WINDOW: one congestion window for all connections of a context. Together they never
++ * have more in flight than it allows, whatever each connection's own window would let it send, and
++ * a connection that waits for it with nothing in flight, for which no ACK of its own will ever
++ * come, sends as soon as the ACKs of others make room.
++ */
++#include "utp_test.h"
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <string.h>
++
++// PACKETS fits a new connection's own window. All connections together want far more than the ten
++// full-size packets the shared window starts with.
++enum { CONNECTIONS = 140, PACKETS = 2, START_SIZE = 15000 };
++enum { TARGET_US = 25000, RTT_MS = 20, STEP_MS = 8 };
++
++// Longer than the retransmission timeout of these connections, 250 ms
++enum { LONG_WAIT_MS = 300 };
++
++struct swarm {
++	utp_context *ctx;
++	size_t payload; // of one packet
++	struct test_peer peers[CONNECTIONS];
++	struct test_conn conns[CONNECTIONS];
++	uint16 last_sent[CONNECTIONS]; // seq_nr
++	int packets_sent[CONNECTIONS];
++	size_t seen; // packets of test_sent_nth() already counted
++	size_t unwritten[CONNECTIONS]; // bytes utp_write() did not take yet
++	bool is_writable[CONNECTIONS];
++	bool writes_later; // after the library's call returned, not in the callback
++};
++
++static struct swarm *writing;
++
++// `peer`'s address on the port with this number in the swarm
++static struct test_peer peer_on_port(const struct test_peer *peer, int number)
++{
++	struct test_peer other = *peer;
++	// sin_port and sin6_port share their offset; bytes, as other.ss is not a sockaddr_in
++	unsigned char *port = (unsigned char *)&other.ss + offsetof(struct sockaddr_in, sin_port);
++	port[0] = 0x40;
++	port[1] = (unsigned char)number;
++	return other;
++}
++
++// Connections to different ports, all established
++static void open_swarm(struct swarm *w, const struct test_peer *peer, int target_us)
++{
++	memset(w, 0, sizeof *w);
++	w->ctx = test_context((uint64)test_family_floor(peer));
++	w->payload = (size_t)test_family_floor(peer) - TEST_HEADER;
++	test_track(w->ctx);
++	utp_context_set_option(w->ctx, UTP_SHARED_WINDOW, target_us);
++	for (int i = 0; i < CONNECTIONS; ++i) {
++		w->peers[i] = peer_on_port(peer, i);
++		struct test_conn *c = &w->conns[i];
++		c->ctx = w->ctx;
++		c->peer = &w->peers[i];
++		c->s = test_connect(w->ctx, c->peer);
++		c->peer_seq = 100;
++		memcpy(c->syn, test_sent, sizeof c->syn);
++		c->conn_id = test_conn_id_of(c->syn);
++		test_now_ms += 1;
++		test_conn_ack(c, test_seq_of(c->syn));
++	}
++	utp_issue_deferred_acks(w->ctx);
++	w->seen = test_sent_count;
++}
++
++// Note which connection sent what since the last call. Data packets only.
++static void count_sent(struct swarm *w)
++{
++	for (; w->seen < test_sent_count; ++w->seen) {
++		const byte *head = test_sent_nth(w->seen)->head;
++		if (head[0] >> 4 != TEST_ST_DATA) continue;
++		for (int i = 0; i < CONNECTIONS; ++i) {
++			if (test_conn_id_of(head) != test_conn_id_of(w->conns[i].syn) + 1) continue;
++			w->last_sent[i] = test_seq_of(head);
++			++w->packets_sent[i];
++		}
++	}
++}
++
++static size_t total_sent(const struct swarm *w)
++{
++	size_t packets = 0;
++	for (int i = 0; i < CONNECTIONS; ++i) packets += (size_t)w->packets_sent[i];
++	return packets;
++}
++
++static void write_rest(struct swarm *w, int i)
++{
++	w->is_writable[i] = false;
++	if (w->unwritten[i] == 0) return;
++	ssize_t const taken = utp_write(w->conns[i].s, test_data, w->unwritten[i]);
++	if (taken > 0) w->unwritten[i] -= (size_t)taken;
++}
++
++static void on_state(utp_socket *s, int state)
++{
++	if (state != UTP_STATE_WRITABLE) return;
++	for (int i = 0; i < CONNECTIONS; ++i) {
++		if (writing->conns[i].s != s) continue;
++		writing->is_writable[i] = true;
++		if (!writing->writes_later) write_rest(writing, i);
++	}
++}
++
++static void write_all(struct swarm *w, size_t bytes)
++{
++	writing = w;
++	test_on_state = on_state;
++	for (int i = 0; i < CONNECTIONS; ++i) {
++		w->unwritten[i] = bytes;
++		write_rest(w, i);
++	}
++	count_sent(w);
++}
++
++// The end of a batch of received packets
++static void end_batch(struct swarm *w)
++{
++	utp_issue_deferred_acks(w->ctx);
++	for (int i = 0; i < CONNECTIONS; ++i)
++		if (w->is_writable[i]) write_rest(w, i);
++	count_sent(w);
++}
++
++static void close_swarm(struct swarm *w)
++{
++	test_on_state = NULL;
++	utp_destroy(w->ctx);
++}
++
++static int first_that_waits(const struct swarm *w)
++{
++	for (int i = 0; i < CONNECTIONS; ++i)
++		if (w->packets_sent[i] == 0) return i;
++	return -1;
++}
++
++static void check_sum_and_turns(const struct test_peer *peer, bool writes_later)
++{
++	struct swarm w;
++	size_t const wanted = CONNECTIONS * PACKETS;
++	const char *how = writes_later ? "written after the call" : "written in the callback";
++
++	open_swarm(&w, peer, TARGET_US);
++	w.writes_later = writes_later;
++	write_all(&w, PACKETS * w.payload);
++	size_t const in_flight = total_sent(&w);
++	test_expect(in_flight * w.payload <= START_SIZE && (in_flight + 1) * w.payload > START_SIZE,
++		"%s: all connections together fill the shared window and no more (%zu packets)",
++		peer->name, in_flight);
++	int const waits = first_that_waits(&w);
++	test_expect(waits > 0, "%s: a connection waits with nothing in flight", peer->name);
++
++	test_now_ms += RTT_MS;
++	test_conn_ack(&w.conns[0], w.last_sent[0]);
++	end_batch(&w);
++	test_expect(w.packets_sent[waits] > 0,
++		"%s: it sends when another connection's ACK makes room (%s)", peer->name, how);
++
++	// The peers acknowledge what they have, round trip by round trip.
++	for (int round = 0; round < 50 && total_sent(&w) < wanted; ++round) {
++		test_now_ms += RTT_MS;
++		for (int i = 0; i < CONNECTIONS; ++i)
++			if (w.packets_sent[i] > 0) test_conn_ack(&w.conns[i], w.last_sent[i]);
++		end_batch(&w);
++	}
++	test_expect(total_sent(&w) == wanted, "%s: all have their turn (%s, %zu of %zu packets)",
++		peer->name, how, total_sent(&w), wanted);
++	close_swarm(&w);
++}
++
++static void check_who_shares(const struct test_peer *peer)
++{
++	struct swarm w;
++	size_t const wanted = CONNECTIONS * PACKETS;
++
++	open_swarm(&w, peer, 0);
++	write_all(&w, PACKETS * w.payload);
++	test_expect(total_sent(&w) == wanted,
++		"%s: without the option each connection has its own window (%zu of %zu packets)",
++		peer->name, total_sent(&w), wanted);
++	close_swarm(&w);
++
++	open_swarm(&w, peer, TARGET_US);
++	int const last = CONNECTIONS - 1;
++	utp_setsockopt(w.conns[last].s, UTP_SHARED_WINDOW, 0);
++	write_all(&w, PACKETS * w.payload);
++	test_expect(w.packets_sent[last] == PACKETS && w.packets_sent[last - 1] == 0,
++		"%s: a connection that is left out does not wait", peer->name);
++
++	// Turned off, nobody has a reason to wait any more.
++	utp_context_set_option(w.ctx, UTP_SHARED_WINDOW, 0);
++	end_batch(&w);
++	test_expect(total_sent(&w) == wanted,
++		"%s: turning the option off lets all send (%zu of %zu packets)",
++		peer->name, total_sent(&w), wanted);
++	close_swarm(&w);
++}
++
++static void check_ended_connections(const struct test_peer *peer)
++{
++	struct swarm w;
++	open_swarm(&w, peer, TARGET_US);
++	write_all(&w, PACKETS * w.payload);
++	int const waits = first_that_waits(&w);
++
++	struct test_pkt reset = test_conn_pkt(&w.conns[0], TEST_ST_RESET, w.conns[0].peer_seq);
++	test_receive_pkt(w.ctx, w.conns[0].peer, &reset);
++	utp_close(w.conns[0].s);
++	test_now_ms += 600;
++	utp_check_timeouts(w.ctx);
++	count_sent(&w);
++	test_expect(w.packets_sent[waits] > 0,
++		"%s: a connection that ended gives its room back", peer->name);
++	close_swarm(&w);
++}
++
++// A packet that was written and never sent, as the shared window had no room for it, is not late,
++// however long it waits.
++static void check_no_timeout(const struct test_peer *peer)
++{
++	struct swarm w;
++	open_swarm(&w, peer, TARGET_US);
++	// The short rest waits for the ACK of the full packet before it.
++	write_all(&w, w.payload + 100);
++	test_expect(w.packets_sent[0] == 1 && w.unwritten[0] == 0,
++		"%s: the rest is written and waits", peer->name);
++	test_now_ms += RTT_MS;
++	test_conn_ack(&w.conns[0], w.last_sent[0]);
++	end_batch(&w);
++	test_expect(w.packets_sent[0] == 1, "%s: others who waited longer send first", peer->name);
++
++	// ACKs with a long queue: the window stays small, and one packet at a time finds room.
++	int waited_ms = 0;
++	int acked[CONNECTIONS] = { 0 };
++	for (int step = 0; w.packets_sent[0] == 1 && step < 10 * CONNECTIONS; ++step) {
++		int const i = step % (CONNECTIONS - 1) + 1;
++		if (acked[i] == w.packets_sent[i]) continue;
++		waited_ms += STEP_MS;
++		test_now_ms += STEP_MS;
++		struct test_pkt ack = test_conn_pkt(&w.conns[i], TEST_ST_STATE, w.conns[i].peer_seq);
++		ack.ack_nr = w.last_sent[i];
++		ack.reply_micro += 2 * TARGET_US;
++		acked[i] = w.packets_sent[i];
++		test_receive_pkt(w.ctx, w.conns[i].peer, &ack);
++		end_batch(&w);
++		utp_check_timeouts(w.ctx);
++		count_sent(&w);
++	}
++	test_expect(waited_ms > LONG_WAIT_MS && test_timeouts == 0,
++		"%s: %d ms of waiting for a turn is no timeout", peer->name, waited_ms);
++	close_swarm(&w);
++}
++
++static void check_all(const struct test_peer *peer)
++{
++	check_sum_and_turns(peer, false);
++	check_sum_and_turns(peer, true);
++	check_who_shares(peer);
++	check_ended_connections(peer);
++	check_no_timeout(peer);
++}
++
++int main(void)
++{
++	return test_each_family(check_all);
++}

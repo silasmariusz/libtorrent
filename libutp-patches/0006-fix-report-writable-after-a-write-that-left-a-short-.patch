@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Thu, 24 Dec 2026 04:35:10 +0000
+Subject: [PATCH] fix: report writable after a write that left a short rest
+
+write_bytes() stops when the next packet does not fit, but marked the
+socket as not writable only if a full packet did not fit either. While
+an MTU probe is due, a short rest needs more window than a full packet:
+UTP_STATE_WRITABLE never came, and the connection sent nothing more.
+---
+ src/utp_internal.cpp                  | 11 ++++----
+ tests/unit/test_writable_after_rest.c | 38 +++++++++++++++++++++++++++
+ 2 files changed, 43 insertions(+), 6 deletions(-)
+ create mode 100644 tests/unit/test_writable_after_rest.c
+
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index 95d881c..ec31e25 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -5273,14 +5273,13 @@ static ssize_t write_bytes(utp_socket *conn, struct utp_iovec *iovec, size_t num
+ 		}
+ 	}
+ 
+-	bool full = conn->is_full();
+-	if (full) {
+-		// mark the socket as not being writable.
+-		conn->state = CS_CONNECTED_FULL;
+-	}
++	// Bytes are left over, so the application waits for UTP_STATE_WRITABLE: mark the socket as not
++	// writable, or that never comes. Do not ask is_full() again here. It answers for a full packet,
++	// and while an MTU probe is due the short rest can be too much when a full packet is not.
++	conn->state = CS_CONNECTED_FULL;
+ 
+ 	#if UTP_DEBUG_LOGGING
+-	conn->log(UTP_LOG_DEBUG, "UTP_Write %u bytes = %s", (uint)bytes, full ? "false" : "true");
++	conn->log(UTP_LOG_DEBUG, "UTP_Write %u bytes = false", (uint)bytes);
+ 	#endif
+ 
+ 	// returns whether or not the socket is still writable
+diff --git a/tests/unit/test_writable_after_rest.c b/tests/unit/test_writable_after_rest.c
+new file mode 100644
+index 0000000..84fd539
+--- /dev/null
++++ b/tests/unit/test_writable_after_rest.c
+@@ -0,0 +1,38 @@
++/*
++ * utp_write() takes less than it was offered: UTP_STATE_WRITABLE follows once
++ * there is room. While an MTU probe is due, the short rest of a write can be
++ * too much when a full packet is not: the short packet needs more padding,
++ * and so a larger window, to be the probe.
++ */
++#include "utp_test.h"
++
++enum { MTU = 1452, HEADER = 20, REST = 17 };
++
++static void check_rest(const struct test_peer *peer)
++{
++	// Four packets and the padding of the probe fit the peer's window for a full packet, and do not
++	// for the rest.
++	int const floor = test_family_floor(peer);
++	int const packet = floor - HEADER;
++	test_peer_window = 4 * packet + (MTU - floor) + 100;
++
++	struct test_conn c = test_connected(peer, MTU, 10, 100);
++	test_peer_window = 4 * packet + (MTU - floor) + 100;
++	test_conn_ack(&c, c.peer_ack);
++	int const writable_before = test_on_writable;
++
++	ssize_t const taken = utp_write(c.s, test_data, packet + REST);
++	test_expect(taken == packet, "rest %s: the full packet is taken, the rest is not (%zd)", peer->name, taken);
++
++	test_now_ms += 10;
++	test_conn_ack(&c, test_seq_of(test_sent));
++	test_expect(test_on_writable == writable_before + 1, "rest %s: writable once the packet is acked (%d)",
++		peer->name, test_on_writable - writable_before);
++	test_expect(utp_write(c.s, test_data, REST) == REST, "rest %s: the rest is taken", peer->name);
++	utp_destroy(c.ctx);
++}
++
++int main(void)
++{
++	return test_each_family(check_rest);
++}

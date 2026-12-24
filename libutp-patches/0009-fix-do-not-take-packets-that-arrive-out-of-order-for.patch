@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Silas, Mariusz Grzybacz" <silas@qnapclub.pl>
+Date: Thu, 24 Dec 2026 06:00:29 +0000
+Subject: [PATCH] fix: do not take packets that arrive out of order for lost
+ ones
+
+Three packets that arrived past a hole made the library resend the hole
+and halve the window. On a path that delivers packets out of order each
+late packet cost that. Once a packet that was reported missing arrives
+after all, only the time rule decides, a quarter of a round trip, as RFC
+8985 section 6.2 has it.
+---
+ src/utp_internal.cpp         | 24 +++++++++-
+ tests/unit/test_reordering.c | 87 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 109 insertions(+), 2 deletions(-)
+ create mode 100644 tests/unit/test_reordering.c
+
+diff --git a/src/utp_internal.cpp b/src/utp_internal.cpp
+index 4bae58f..b850e76 100644
+--- a/src/utp_internal.cpp
++++ b/src/utp_internal.cpp
+@@ -746,6 +746,10 @@ struct UTPSocket {
+ 	uint64 last_acked;
+ 	// The latest send time, in microseconds, of a packet the peer has acknowledged
+ 	uint64 latest_acked_send_time;
++	// The path delivers packets out of order: one that the peer had reported missing arrived after all.
++	// From then on packets that arrived past a hole do not prove a loss, only the time does
++	// (RFC 8985, section 6.2, step 4): see resend_lost_packets().
++	bool reordering_seen;
+ 	uint64 last_sent_packet;
+ 	uint64 last_measured_delay;
+ 
+@@ -1112,6 +1116,7 @@ struct UTPSocket {
+ 	// The smoothed round trip time in ms, rounded, for the RTO and the logs
+ 	[[nodiscard]] uint rtt_ms() const noexcept { return (uint)((rtt_us + 500) / 1000); }
+ 	[[nodiscard]] bool answers_last_send(const OutgoingPacket *pkt, uint64 now, uint32 peer_time, uint32 peer_reply_micro) const noexcept;
++	[[nodiscard]] bool count_proves_loss(const OutgoingPacket *pkt) const noexcept;
+ 	[[nodiscard]] uint64 sacked_send_nr(const OutgoingPacket *pkt, uint64 now, uint32 peer_time, uint32 peer_reply_micro) const noexcept;
+ 	[[nodiscard]] uint sent_after_past_sack(uint64 after_send_nr, int reported_bits) const noexcept;
+ 	bool flush_packets();
+@@ -2570,6 +2575,14 @@ bool UTPSocket::answers_last_send(const OutgoingPacket *const pkt, const uint64
+ 			&& now - pkt->time_sent >= std::max<uint64>(uint64(shortest_rtt()) * 1000U, 1000U);
+ }
+ 
++// Whether three packets that arrived past `pkt` prove it lost. On a path that reorders they do not, and
++// resend_lost_packets() waits a quarter of a round trip instead. An MTU probe lost for its size stays
++// with the count: that loss tells the size of the path, and it leaves the window alone.
++bool UTPSocket::count_proves_loss(const OutgoingPacket *const pkt) const noexcept
++{
++	return !reordering_seen || pkt == mtu_probe;
++}
++
+ // Highest send_nr of `pkt` that a selective ACK proves the peer holds, or 0 when `pkt` was resent
+ // without the peer having reported it missing (or the ACK echoes an earlier copy).
+ uint64 UTPSocket::sacked_send_nr(const OutgoingPacket *const pkt, const uint64 now,
+@@ -2681,6 +2694,10 @@ int UTPSocket::ack_packet(const uint16 seq, const uint64 now, const uint32 peer_
+ 	const bool last_send = answers_last_send(pkt, now, peer_time, peer_reply_micro);
+ 	if (last_send)
+ 		latest_acked_send_time = std::max(latest_acked_send_time, pkt->time_sent);
++	// sacked_after counts the packets sent after this copy that arrived before it.
++	if (pkt->transmissions == 1 ? pkt->sacked_after > 0
++		: pkt->last_send_reported_missing && !last_send && has_timestamps(peer_time, peer_reply_micro))
++		reordering_seen = true;
+ 	// A tail loss probe went out and no ACK or resend of the oldest packet settled it since: the
+ 	// ACK of the oldest packet, the one the probe resent, repairs a loss. The probe left the
+ 	// window alone: respond as to any other loss (RFC 8985, 7.4.2). A selective ACK of another
+@@ -3008,7 +3025,8 @@ void UTPSocket::selective_ack(const uint base, const byte *const mask, const byt
+ 		// The ACK that takes the count to the limit resends at once (up to four packets), past the
+ 		// window too: a fast resend. A queued packet is not in cur_window, so a resend of it for
+ 		// each later ACK would overfill the window: flush_packets() sends it when there is room.
+-		if (pkt->sacked_after >= DUPLICATE_ACKS_BEFORE_RESEND && !(pkt->need_resend && was_at_limit)) {
++		if (count_proves_loss(pkt) && pkt->sacked_after >= DUPLICATE_ACKS_BEFORE_RESEND
++			&& !(pkt->need_resend && was_at_limit)) {
+ 			// resends is a stack, and we're mostly interested in the top of it
+ 			// if we're full, just throw away the lower half
+ 			if (nr >= MAX_EACK - 2) {
+@@ -3925,7 +3943,8 @@ size_t utp_process_incoming(UTPSocket *conn, const byte *packet, size_t len, boo
+ 		const uint oldest = (conn->seq_nr - conn->cur_window_packets) & ACK_NR_MASK;
+ 		// counted above only once sent
+ 		OutgoingPacket *pkt = (OutgoingPacket*)conn->outbuf.get(oldest);
+-		if (selack_ptr != NULL || ((oldest - conn->fast_resend_seq_nr) & ACK_NR_MASK) <= OUTGOING_BUFFER_MAX_SIZE) {
++		if (selack_ptr != NULL ? conn->count_proves_loss(pkt)
++			: ((oldest - conn->fast_resend_seq_nr) & ACK_NR_MASK) <= OUTGOING_BUFFER_MAX_SIZE) {
+ 			conn->resend_lost(oldest, pkt, cut_send_nr);
+ 		}
+ 	}
+@@ -4350,6 +4369,7 @@ utp_socket*	utp_create_socket(utp_context *ctx)
+ 	conn->peer_sent_sack		= false;
+ 	conn->last_acked			= 0;
+ 	conn->latest_acked_send_time	= 0;
++	conn->reordering_seen			= false;
+ 	conn->next_send_nr			= 0;
+ 	conn->loss_cut_send_nr		= 0;
+ 	conn->loss_halving_send_nr	= 0;
+diff --git a/tests/unit/test_reordering.c b/tests/unit/test_reordering.c
+new file mode 100644
+index 0000000..805bfb6
+--- /dev/null
++++ b/tests/unit/test_reordering.c
+@@ -0,0 +1,87 @@
++/*
++ * A path that delivers packets out of order. Three later packets that arrived first are taken for
++ * the sign of a loss until one packet judged that way arrives after all. From then on only the time
++ * counts (RFC 8985, section 6.2, step 4): a packet is lost once one sent a quarter of a round trip
++ * after it has arrived. The window is cut for losses, not for the order of arrival.
++ */
++#include "utp_test.h"
++
++enum { SYN_SEQ = 0x2001, FLIGHT = 8 };
++
++// Write `n` full packets, all of which must go out; returns the seq_nr of the first.
++static uint16 send_full(struct test_conn *c, size_t n)
++{
++	size_t const len = n * ((size_t)test_family_floor(c->peer) - TEST_HEADER);
++	size_t const before = test_sent_count;
++	ssize_t const wrote = utp_write(c->s, test_data, len);
++	test_expect(wrote == (ssize_t)len && test_sent_count == before + n, "%s: send %zu full packet(s)", c->peer->name, n);
++	return (uint16)(test_seq_of(test_sent) - (n - 1));
++}
++
++// The peer got the packets of a flight sent at `sent_ms`, up to `last`, and answers now.
++static void ack_flight(struct test_conn *c, uint16 last, uint64 sent_ms)
++{
++	c->peer_ack = last;
++	struct test_pkt ack = test_conn_pkt(c, TEST_ST_STATE, c->peer_seq);
++	ack.reply_micro = (uint32)((test_now_ms - sent_ms) * 1000);
++	test_receive_pkt(c->ctx, c->peer, &ack);
++}
++
++// A flight whose first packet arrives 1 ms after the three behind it. Returns how many packets libutp resent.
++static size_t resends_for_a_late_packet(struct test_conn *c)
++{
++	uint64 const sent_ms = test_now_ms;
++	uint16 const late = send_full(c, FLIGHT);
++	size_t const before = test_sent_count;
++	test_now_ms += 10;
++	test_conn_sack_lost(c, late);
++	test_now_ms += 1;
++	ack_flight(c, (uint16)(late + FLIGHT - 1), sent_ms);
++	return test_sent_count - before;
++}
++
++static void check_late_packets(const struct test_peer *peer)
++{
++	struct test_conn c = test_connected(peer, (uint64)test_family_floor(peer), 10, SYN_SEQ);
++	test_conn_grow(&c, 5);
++
++	size_t resends = resends_for_a_late_packet(&c);
++	test_expect(resends == 1 && utp_get_stats(c.s)->loss_cuts == 1,
++		"%s: the first late packet passes for a lost one (%zu resends, %u cuts)", peer->name, resends,
++		utp_get_stats(c.s)->loss_cuts);
++	for (int i = 0; i < 3; ++i) {
++		test_now_ms += 200;
++		resends = resends_for_a_late_packet(&c);
++		test_expect(resends == 0 && utp_get_stats(c.s)->loss_cuts == 1,
++			"%s: a late packet is waited for (%zu resends, %u cuts)", peer->name, resends, utp_get_stats(c.s)->loss_cuts);
++	}
++
++	// A loss still shows: a packet sent 5 ms later, more than a quarter of the round trip, arrives.
++	test_now_ms += 200;
++	uint16 const lost = send_full(&c, 4);
++	test_now_ms += 5;
++	uint64 const second_ms = test_now_ms;
++	uint16 const next = send_full(&c, 1);
++	size_t const before = test_sent_count;
++	test_now_ms += 5;
++	test_conn_sack_lost(&c, lost);
++	test_expect(test_sent_count == before, "%s: three packets of the same moment prove no loss", peer->name);
++	test_now_ms += 5;
++	uint16 const ack = (uint16)(lost - 1);
++	struct test_pkt sack = test_conn_pkt(&c, TEST_ST_STATE, c.peer_seq);
++	sack.reply_micro = (uint32)((test_now_ms - second_ms) * 1000);
++	sack.sack_len = 4;
++	sack.sack = test_sack_bit(ack, (uint16)(lost + 1)) | test_sack_bit(ack, (uint16)(lost + 2))
++		| test_sack_bit(ack, (uint16)(lost + 3)) | test_sack_bit(ack, next);
++	test_receive_pkt(c.ctx, peer, &sack);
++	test_expect(test_sent_count == before + 1 && test_seq_of(test_sent) == lost && utp_get_stats(c.s)->loss_cuts == 2,
++		"%s: a lost packet is resent and cuts the window (%zu resends, %u cuts)", peer->name, test_sent_count - before,
++		utp_get_stats(c.s)->loss_cuts);
++
++	utp_destroy(c.ctx);
++}
++
++int main(void)
++{
++	return test_each_family(check_late_packets);
++}

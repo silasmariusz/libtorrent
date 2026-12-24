@@ -1,0 +1,5 @@
+== without the batch calls of Linux, no limit
+rtorrent:both:rt-plain       > rtorrent:both:rt-plain       None/1 rtt0 loss0 | 1400 MiB   4.14 s   338.3 MiB/s steady   750.1 | cpu s/GiB seed  0.94 leech  1.74 | rss   31 1414 | udp 1063137 drop 0 tcp 4 resent 0 | waits 2.3 ms, dropped 0.0 % 
+== Transmission set to uTP only, the seeder asks the tracker again after 8 seconds
+rtorrent:both:rt-seg         > transmission:utp             500.0/1 rtt25.0 loss0.0 |    0 MiB  90.05 s     0.0 MiB/s steady    None | cpu s/GiB seed 21474836.48 leech 612032839.68 | rss   16    8 | udp 1 drop 0 tcp 21305 resent 0 | waits 0.0 ms, dropped 0.0 % 
+rtorrent:both:rt-seg         > transmission:utp             500.0/1 rtt25.0 loss0.0 |    0 MiB 100.00 s     0.0 MiB/s steady    None | cpu s/GiB seed 10737418.24 leech 472446402.56 | rss   17    8 | udp 1 drop 0 tcp 23771 resent 0 | waits 0.0 ms, dropped 0.0 % 

@@ -1,0 +1,13 @@
+['bbr', '20', '1'] 22.3 all 22.4 steady 0.31 2.16 wait 15.1 lost {'bytes': 1456052165, 'full': 0, 'lost': 999, 'pkts': 970730, 'queued': 971166, 'too_big': 0, 'waited_us': 14691695259}
+['cubic', '20', '1'] 2.4 all 2.5 steady 0.56 5.54 wait 0.2 lost {'bytes': 158760641, 'full': 0, 'lost': 114, 'pkts': 105858, 'queued': 105893, 'too_big': 0, 'waited_us': 21910671}
+['bbr', '100', '1'] 21.5 all 22.4 steady 0.31 1.62 wait 7.0 lost {'bytes': 1406286152, 'full': 3517, 'lost': 952, 'pkts': 937564, 'queued': 938674, 'too_big': 0, 'waited_us': 6669449979}
+['cubic', '100', '1'] 1.0 all 1.0 steady 0.81 7.26 wait 4.3 lost {'bytes': 68968840, 'full': 0, 'lost': 34, 'pkts': 46003, 'queued': 46033, 'too_big': 0, 'waited_us': 199767031}
+['bbr', '20', '2'] 22.4 all 22.6 steady 0.31 2.17 wait 16.1 lost {'bytes': 1464314930, 'full': 0, 'lost': 949, 'pkts': 976235, 'queued': 976517, 'too_big': 0, 'waited_us': 15677976700}
+['cubic', '20', '2'] 2.7 all 2.5 steady 0.57 5.36 wait 0.8 lost {'bytes': 176672692, 'full': 0, 'lost': 107, 'pkts': 117800, 'queued': 117823, 'too_big': 0, 'waited_us': 87881124}
+['bbr', '100', '2'] 21.4 all 22.5 steady 0.31 1.59 wait 7.1 lost {'bytes': 1393593388, 'full': 3577, 'lost': 947, 'pkts': 929111, 'queued': 929987, 'too_big': 0, 'waited_us': 6614914212}
+['cubic', '100', '2'] 0.9 all 1.0 steady 0.9 7.94 wait 0.4 lost {'bytes': 61668188, 'full': 0, 'lost': 28, 'pkts': 41148, 'queued': 41172, 'too_big': 0, 'waited_us': 15475035}
+['bbr', '20', '3'] 22.1 all 22.5 steady 0.31 2.16 wait 15.0 lost {'bytes': 1446985491, 'full': 0, 'lost': 1007, 'pkts': 964684, 'queued': 965231, 'too_big': 0, 'waited_us': 14482831687}
+['cubic', '20', '3'] 2.4 all 2.4 steady 0.56 5.7 wait 0.2 lost {'bytes': 160060982, 'full': 0, 'lost': 114, 'pkts': 106723, 'queued': 106742, 'too_big': 0, 'waited_us': 20160165}
+['bbr', '100', '3'] 21.6 all 22.6 steady 0.3 1.63 wait 7.0 lost {'bytes': 1413691471, 'full': 3895, 'lost': 893, 'pkts': 942501, 'queued': 943441, 'too_big': 0, 'waited_us': 6594796585}
+['cubic', '100', '3'] 1.1 all 1.1 steady 0.74 7.12 wait 2.1 lost {'bytes': 75055457, 'full': 0, 'lost': 37, 'pkts': 50060, 'queued': 50080, 'too_big': 0, 'waited_us': 104118294}
+done
