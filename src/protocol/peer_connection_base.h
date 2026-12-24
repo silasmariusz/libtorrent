@@ -113,6 +113,7 @@ protected:
   friend class HandshakeManager;
 
   static constexpr uint32_t extension_must_encrypt = ~uint32_t();
+  static constexpr size_t   max_hash_requests      = 64;
 
   auto&               down_mutable();
 
@@ -131,9 +132,12 @@ protected:
   void                reject_request(const Piece& p);
   void                reject_upload_queue();
   void                write_rejected_requests();
+  bool                read_hash_request(uint32_t length);
 
   void                write_prepare_piece();
   void                write_prepare_extension(int type, const DataBuffer& message);
+  void                write_prepare_hashes(const HashRequest& request, const std::vector<Sha256Digest>& hashes);
+  void                write_prepare_message(const DataBuffer& message);
 
   bool                down_chunk_start(const Piece& p);
   void                down_chunk_finished();
@@ -162,6 +166,7 @@ protected:
 
   bool                send_pex_message();
   bool                send_pending_extension();
+  bool                send_pending_hashes();
 
   // Moves the idle clock and returns ConnectionList::disconnect_idle when it reached DownloadInfo::peer_idle_timeout().
   int                 check_idle();
@@ -176,10 +181,12 @@ protected:
 
   std::chrono::microseconds m_time_last_read{};
 
+  // The body of an extension or hashes message.
   DataBuffer          m_extension_message;
   uint32_t            m_extension_offset;
 
   UploadReader        m_upload_reader;
+  std::vector<HashRequest> m_hash_requests;
 
   std::unique_ptr<EncryptBuffer> m_encrypt_buffer;
 
