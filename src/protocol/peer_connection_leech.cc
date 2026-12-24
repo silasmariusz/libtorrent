@@ -345,6 +345,24 @@ PeerConnection<type>::read_message() {
 
     return true;
 
+  case ProtocolBase::HASHES:
+    if (!read_hashes(length))
+      break;
+
+    m_down.protocol->set_state(ProtocolRead::READ_HASHES);
+
+    if (!down_hashes())
+      return false;
+
+    m_down.protocol->set_state(ProtocolRead::IDLE);
+    return true;
+
+  case ProtocolBase::HASH_REJECT:
+    if (!read_hash_reject(length))
+      break;
+
+    return true;
+
   default:
     throw communication_error("Received unsupported message type.");
   }
@@ -495,6 +513,13 @@ PeerConnection<type>::event_read() {
         m_down.protocol->set_state(ProtocolRead::IDLE);
         break;
 
+      case ProtocolRead::READ_HASHES:
+        if (!down_hashes())
+          return;
+
+        m_down.protocol->set_state(ProtocolRead::IDLE);
+        break;
+
       default:
         throw internal_error("PeerConnection::event_read() wrong state.");
       }
@@ -601,6 +626,7 @@ PeerConnection<type>::fill_write_buffer() {
       m_down.clear_pending_interest();
     }
 
+    send_hash_requests();
     request_pieces_if_pending();
 
     if (m_down.has_pending_interest() && m_up.protocol->can_write_interested()) {

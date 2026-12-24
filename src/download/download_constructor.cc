@@ -443,22 +443,12 @@ DownloadConstructor::parse_info_v2(const Object& b, uint32_t chunk_size) {
   m_download->main()->set_piece_layers(std::move(piece_layers));
 }
 
-// The layers are not a part of the info dictionary, so they are verified against the roots of the files.
+// The layers are not a part of the info dictionary, so they are verified against the roots of the files. Those that are
+// missing, as they are for a magnet link, are requested from peers.
 void
 DownloadConstructor::parse_piece_layers(const Object& b) {
-  auto*       piece_layers = m_download->main()->piece_layers();
-  const auto& files        = piece_layers->files();
-
-  for (size_t i = 0; i < files.size(); i++) {
-    if (files[i].has_layer())
-      continue;
-
-    const auto& layers = b.get_key("piece layers");
-    std::string root(files[i].root.data(), files[i].root.size());
-
-    if (!layers.has_key_string(root) || !piece_layers->set_layer(i, layers.get_key_string(root)))
-      throw input_error("Torrent has a missing or invalid \"piece layers\" entry.");
-  }
+  if (b.has_key("piece layers") && !m_download->main()->piece_layers()->load(b.get_key("piece layers")))
+    throw input_error("Torrent has an invalid \"piece layers\" entry.");
 }
 
 Path
