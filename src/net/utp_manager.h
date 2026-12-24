@@ -53,6 +53,15 @@ public:
     uint64_t          sent_dropped{};
   };
 
+  // See download::HolePunch.
+  struct hole_punch_statistics {
+    uint64_t          asked{};
+    uint64_t          refused{};
+    uint64_t          relayed{};
+    uint64_t          dialled{};
+    uint64_t          connected{};
+  };
+
   struct Internal;
 
   UtpManager();
@@ -95,6 +104,8 @@ public:
   uint64_t            absent_count() const;
   size_t              stream_count() const;
 
+  hole_punch_statistics& hole_punch_stats();
+
 private:
   UtpManager(const UtpManager&) = delete;
   UtpManager& operator=(const UtpManager&) = delete;
@@ -102,10 +113,14 @@ private:
   std::shared_ptr<Internal> m_internal;
   slot_accepted_type        m_slot_accepted;
   slot_absent_type          m_slot_absent;
+
+  hole_punch_statistics     m_hole_punch_stats;
 };
 
 inline UtpManager::slot_accepted_type& UtpManager::slot_accepted() { return m_slot_accepted; }
 inline UtpManager::slot_absent_type&   UtpManager::slot_absent()   { return m_slot_absent; }
+
+inline UtpManager::hole_punch_statistics& UtpManager::hole_punch_stats() { return m_hole_punch_stats; }
 
 } // namespace torrent::net
 

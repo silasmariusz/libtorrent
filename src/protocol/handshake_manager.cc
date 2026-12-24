@@ -6,6 +6,7 @@
 #include "manager.h"
 #include "peer_connection_base.h"
 #include "download/download_protocol.h"
+#include "download/hole_punch.h"
 #include "net/utp_manager.h"
 #include "net/virtual_socket.h"
 #include "net/proxy/proxy.h"
@@ -157,6 +158,33 @@ HandshakeManager::add_outgoing_utp(const sockaddr* sa, DownloadProtocol* downloa
   return true;
 }
 
+bool
+HandshakeManager::add_hole_punch(const sockaddr* sa, DownloadProtocol* download) {
+  if (!runtime::socket_manager()->can_open_socket(runtime::category_generic) ||
+      !filter_sockaddr(sa))
+    return false;
+
+  auto allowed = transport::hole_punch;
+  auto itr     = std::find_if(base_type::begin(), base_type::end(), [sa, download](auto& h) {
+      return h->download() == download && sa_equal(sa, h->socket_address());
+    });
+
+  if (itr != base_type::end()) {
+    if ((*itr)->is_incoming() || (*itr)->is_hole_punch() || (*itr)->state() != Handshake::CONNECTING)
+      return false;
+
+    // The peer may still take a TCP connection.
+    if ((*itr)->has_other_transport() || !net::VirtualSocket::is_virtual((*itr)->file_descriptor()))
+      allowed = transport::hole_punch_then_tcp;
+
+    find_and_erase(itr->get())->destroy_connection();
+  }
+
+  create_outgoing(sa, download, outgoing_encryption_policy(download), allowed);
+
+  return !base_type::empty() && base_type::back()->download() == download && sa_equal(sa, base_type::back()->socket_address());
+}
+
 void
 HandshakeManager::create_outgoing(const sockaddr* sa, DownloadProtocol* download, const EncryptionPolicy& policy, transport allowed) {
   int connection_options = PeerList::connect_keep_handshakes;
@@ -185,12 +213,15 @@ HandshakeManager::create_outgoing(const sockaddr* sa, DownloadProtocol* download
   }();
 
   // A proxy carries TCP only.
-  bool can_use_utp = !handshake->proxy() && runtime::network_manager()->utp_manager()->is_open_family(sa->sa_family);
-  bool is_utp      = allowed == transport::utp_only || allowed == transport::utp_again ||
-                     (allowed == transport::any && can_use_utp && peer_info->is_utp_first());
+  bool can_use_utp   = !handshake->proxy() && runtime::network_manager()->utp_manager()->is_open_family(sa->sa_family);
+  bool is_hole_punch = allowed == transport::hole_punch || allowed == transport::hole_punch_then_tcp;
+  bool is_utp        = allowed == transport::utp_only || allowed == transport::utp_again || is_hole_punch ||
+                       (allowed == transport::any && can_use_utp && peer_info->is_utp_first());
 
-  handshake->set_other_transport((allowed == transport::any || allowed == transport::tcp_then_utp) && can_use_utp);
+  handshake->set_other_transport((allowed == transport::any || allowed == transport::tcp_then_utp || allowed == transport::hole_punch_then_tcp) &&
+                                 can_use_utp);
   handshake->set_last_attempt(allowed == transport::utp_again);
+  handshake->set_hole_punch(is_hole_punch);
 
   auto connect_func = [&]() {
       if (is_utp)
@@ -308,6 +339,9 @@ HandshakeManager::receive_succeeded(Handshake* ptr) {
 
   LT_LOG_SA(peer_info->socket_address(), "handshake success: type:%s id:%s", peer_type, hash_str.c_str());
 
+  if (net::VirtualSocket::is_virtual(fd))
+    download->hole_punch()->connected(peer_info);
+
   if (handshake->unread_size() != 0) {
     if (handshake->unread_size() > PeerConnectionBase::ProtocolRead::buffer_size)
       throw internal_error("HandshakeManager::receive_succeeded(...) Unread data won't fit PCB's read buffer.");
@@ -358,13 +392,22 @@ HandshakeManager::receive_failed(Handshake* ptr, int message, int error) {
 
   // A peer that prefers TCP refuses the first request over uTP and waits for a TCP connection. The second request tells
   // it that there is not going to be one, see net::UtpAcceptPolicy.
-  if (is_connect_failed && is_utp && handshake->is_refused() && !handshake->is_last_attempt()) {
+  bool is_refused_over_utp = is_connect_failed && is_utp && handshake->is_refused();
+
+  if (is_connect_failed && handshake->is_hole_punch())
+    return;
+
+  if (is_refused_over_utp && !handshake->is_last_attempt()) {
     if (!runtime::socket_manager()->can_open_socket(runtime::category_generic))
       return;
 
     LT_LOG_SA(sa, "refused over utp and tcp has failed, asking again", 0);
     return create_outgoing(sa, handshake->download(), policy, transport::utp_again);
   }
+
+  // Many routers refuse what they do not let in, so a refusal says as little as no answer.
+  if (is_connect_failed && handshake->download()->hole_punch()->dial_failed(sa))
+    return;
 
   if (policy.retry_plaintext_handshake())
     policy = EncryptionPolicy(ENCRYPTION_MODE_DENY, policy.stream_mode());
@@ -377,7 +420,7 @@ HandshakeManager::receive_failed(Handshake* ptr, int message, int error) {
 
   LT_LOG_SA(sa, "retrying handshake: %s/%s", policy.handshake_c_str(), policy.stream_c_str());
 
-  create_outgoing(sa, handshake->download(), policy, transport::any);
+  create_outgoing(sa, handshake->download(), policy, handshake->is_hole_punch() ? transport::hole_punch : transport::any);
 }
 
 // A client that is set to use uTP only still takes TCP connections, and closes them at once.

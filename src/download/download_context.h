@@ -22,6 +22,7 @@ struct DownloadContext {
   using callback_uint_list = std::vector<callback_uint_type>;
 
   std::function<void(const sockaddr*, DownloadProtocol*)> do_start_handshake;
+  std::function<bool(const sockaddr*, DownloadProtocol*)> do_hole_punch;
   std::function<void(DownloadProtocol*)>                 do_stop_handshakes;
   std::function<void(const ChunkHandle&)>                do_hash_check_add;
 

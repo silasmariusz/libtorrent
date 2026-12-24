@@ -5,7 +5,6 @@
 #include "net/utp_accept_policy.h"
 
 #include <algorithm>
-#include <netinet/in.h>
 #include <utility>
 
 #include "torrent/net/socket_address.h"
@@ -14,24 +13,9 @@ namespace torrent::net {
 
 namespace {
 
-// Loopback, link-local and private addresses, and 100.64.0.0/10, which providers and private networks over the internet
-// give out.
 bool
-is_local(const sockaddr* unmapped) {
-  if (sa_is_inet(unmapped)) {
-    auto address = ntohl(reinterpret_cast<const sockaddr_in*>(unmapped)->sin_addr.s_addr);
-
-    auto is_in = [address](uint32_t network, unsigned int length) {
-        return (address ^ network) >> (32 - length) == 0;
-      };
-
-    return is_in(0x7f000000, 8) || is_in(0xa9fe0000, 16) || is_in(0x0a000000, 8) || is_in(0xac100000, 12) ||
-           is_in(0xc0a80000, 16) || is_in(0x64400000, 10);
-  }
-
-  const auto& address = reinterpret_cast<const sockaddr_in6*>(unmapped)->sin6_addr;
-
-  return IN6_IS_ADDR_LOOPBACK(&address) || IN6_IS_ADDR_LINKLOCAL(&address) || (address.s6_addr[0] & 0xfe) == 0xfc;
+is_local(const sockaddr* address) {
+  return sa_is_loopback(address) || sa_is_link_local(address) || sa_is_private(address);
 }
 
 bool

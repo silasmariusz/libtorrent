@@ -68,6 +68,8 @@ LibTorrent_Test_Protocol_SOURCES = $(LibTorrent_Test_Common) \
 	protocol/test_extensions.h \
 	protocol/test_pex_added6.cc \
 	protocol/test_pex_added6.h \
+	protocol/test_hole_punch_targets.cc \
+	protocol/test_hole_punch_targets.h \
 	protocol/test_holepunch.cc \
 	protocol/test_holepunch.h \
 	protocol/test_idle_peers.cc \

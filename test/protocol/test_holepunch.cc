@@ -10,6 +10,7 @@
 
 CPPUNIT_TEST_SUITE_REGISTRATION(TestHolepunch);
 
+using torrent::protocol::HolepunchLimit;
 using torrent::protocol::HolepunchMessage;
 
 namespace {
@@ -37,6 +38,19 @@ make_message(HolepunchMessage::type_t type, const char* address, uint16_t port, 
 auto
 parse(const std::string& data) {
   return HolepunchMessage::parse(data.data(), data.size());
+}
+
+constexpr int  max_burst = 10;
+constexpr auto start     = HolepunchLimit::time_type(std::chrono::hours(1000));
+
+int
+take_all(HolepunchLimit& limit, HolepunchLimit::time_type now) {
+  int count = 0;
+
+  while (limit.take(now))
+    count++;
+
+  return count;
 }
 
 } // namespace
@@ -110,4 +124,36 @@ TestHolepunch::test_message_malformed() {
   auto unknown_address_type = inet;
   unknown_address_type[1] = 2;
   CPPUNIT_ASSERT(!parse(unknown_address_type));
+}
+
+void
+TestHolepunch::test_limit() {
+  HolepunchLimit limit(max_burst);
+
+  CPPUNIT_ASSERT_EQUAL(max_burst, take_all(limit, start));
+  CPPUNIT_ASSERT_EQUAL(0, take_all(limit, start + HolepunchLimit::interval / 2));
+
+  CPPUNIT_ASSERT_EQUAL(1, take_all(limit, start + HolepunchLimit::interval));
+  CPPUNIT_ASSERT_EQUAL(0, take_all(limit, start + HolepunchLimit::interval));
+  CPPUNIT_ASSERT_EQUAL(3, take_all(limit, start + 4 * HolepunchLimit::interval));
+}
+
+void
+TestHolepunch::test_limit_saves_no_more_than_a_burst() {
+  HolepunchLimit limit(max_burst);
+
+  CPPUNIT_ASSERT_EQUAL(max_burst, take_all(limit, start));
+  CPPUNIT_ASSERT_EQUAL(max_burst, take_all(limit, start + std::chrono::hours(24)));
+}
+
+void
+TestHolepunch::test_limit_when_the_clock_is_set_back() {
+  HolepunchLimit limit(max_burst);
+
+  CPPUNIT_ASSERT_EQUAL(max_burst, take_all(limit, start));
+
+  auto earlier = start - std::chrono::hours(24);
+
+  CPPUNIT_ASSERT_EQUAL(0, take_all(limit, earlier));
+  CPPUNIT_ASSERT_EQUAL(1, take_all(limit, earlier + HolepunchLimit::interval));
 }

@@ -15,6 +15,7 @@
 #include "download/chunk_statistics.h"
 #include "download/download_context.h"
 #include "download/download_core.h"
+#include "download/hole_punch.h"
 #include "download/peer_exchange.h"
 #include "download/stall_watch.h"
 #include "protocol/handshake_manager.h"
@@ -80,6 +81,7 @@ DownloadProtocol::DownloadProtocol(download::DownloadContext* context)
       update_idle_peers();
     });
   m_peer_exchange = std::make_unique<download::PeerExchange>(context, info(), connection_list(), peer_list());
+  m_hole_punch    = std::make_unique<download::HolePunch>(context, this);
 
   // Keepalives must follow peer exchange.
   m_connection_list->register_events(context);
