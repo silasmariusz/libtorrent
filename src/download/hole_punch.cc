@@ -47,13 +47,18 @@ is_taking_part(PeerConnectionBase* pcb) {
   return !pcb->extensions()->is_default() && pcb->extensions()->id(ProtocolExtension::UT_HOLEPUNCH) != 0;
 }
 
+bool
+is_utp(const PeerConnectionBase* pcb) {
+  return net::VirtualSocket::is_virtual(pcb->file_descriptor());
+}
+
 // Where the peer takes uTP packets. A uTP connection shows the very address its router uses. Over TCP only the port that
 // the peer listens on is known, which is the same one unless its router changes it.
 std::optional<sa_inet_union>
 utp_address(const PeerConnectionBase* pcb) {
   auto address = sa_inet_union_from_sa(pcb->peer_info()->socket_address());
 
-  if (!net::VirtualSocket::is_virtual(pcb->file_descriptor()))
+  if (!is_utp(pcb))
     sa_set_port(&address.sa, pcb->peer_info()->listen_port());
 
   if (!is_dialable(&address.sa))
@@ -133,8 +138,28 @@ HolePunch::dial_failed(const sockaddr* target) {
 }
 
 bool
+HolePunch::wants_utp_relay(size_t dialled) const {
+  if (!is_enabled() || utp_manager()->is_tcp_port_open(AF_INET))
+    return false;
+
+  auto* connection_list = m_download->connection_list();
+
+  size_t connected = std::count_if(connection_list->begin(), connection_list->end(), [](Peer* peer) {
+      return is_utp(peer->m_ptr()) && peer->peer_info()->socket_address()->sa_family == AF_INET;
+    });
+
+  return dialled + connected < max_utp_relays;
+}
+
+bool
 HolePunch::ask_relay(const sockaddr* target) {
   auto* connection_list = m_download->connection_list();
+
+  auto is_connected_over_utp = [connection_list](const HashString& relay) {
+      auto itr = connection_list->find(relay.data());
+
+      return itr != connection_list->end() && is_utp((*itr)->m_ptr());
+    };
 
   if (sa_equal(target, &m_own_address.sa))
     return false;
@@ -142,7 +167,7 @@ HolePunch::ask_relay(const sockaddr* target) {
   if (!can_connect(target->sa_family) || connection_list->size() >= connection_list->min_size() || find_connection(target) != nullptr)
     return false;
 
-  while (auto relay = m_targets.next_relay(target)) {
+  while (auto relay = m_targets.next_relay(target, is_connected_over_utp)) {
     auto itr = connection_list->find(relay->data());
 
     // The relay knows us by the address of this connection.
