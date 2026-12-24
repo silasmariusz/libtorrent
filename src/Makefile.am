@@ -124,6 +124,8 @@ libtorrent_other_la_SOURCES = \
 	net/udns_library.h \
 	net/udp_router_base.h \
 	net/udp_router_impl.h \
+	net/utp_accept_policy.cc \
+	net/utp_accept_policy.h \
 	net/utp_buffers.cc \
 	net/utp_buffers.h \
 	net/utp_library.cc \

@@ -192,6 +192,8 @@ LibTorrent_Test_Net_SOURCES = $(LibTorrent_Test_Common) \
 	net/test_udns_parse.h \
 	net/test_udns_resolver.cc \
 	net/test_udns_resolver.h \
+	net/test_utp_accept_policy.cc \
+	net/test_utp_accept_policy.h \
 	net/test_utp_buffers.cc \
 	net/test_utp_buffers.h
 
