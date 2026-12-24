@@ -8,6 +8,7 @@
 #define LIBTORRENT_DOWNLOAD_HOLE_PUNCH_TARGETS_H
 
 #include <cinttypes>
+#include <functional>
 #include <map>
 #include <optional>
 #include <vector>
@@ -26,14 +27,18 @@ public:
   // The relay is the id of a connected peer. True when the target is waiting for a relay.
   bool                      introduce(const sockaddr* target, const HashString& relay);
 
+  // Whether a peer at this address can introduce us to others. One in our own network sees only our address there, which
+  // helps nobody outside, and ut_pex tells us of no IPv6 peers that take part.
+  static bool               is_relay_address(const sockaddr* address);
+
   // The target could not be reached directly.
   void                      wait_for_relay(const sockaddr* target);
 
   // Those that wait although there is a relay to ask.
   std::vector<sa_inet_union> waiting() const;
 
-  // The one that introduced the target last comes first.
-  std::optional<HashString> next_relay(const sockaddr* target) const;
+  // The one that introduced the target last comes first, but after the preferred ones.
+  std::optional<HashString> next_relay(const sockaddr* target, const std::function<bool(const HashString&)>& is_preferred) const;
 
   void                      asked(const sockaddr* target, const HashString& relay);
 

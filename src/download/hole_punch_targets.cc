@@ -27,6 +27,11 @@ HolePunchTargets::introduce(const sockaddr* target, const HashString& relay) {
   return entry.is_waiting;
 }
 
+bool
+HolePunchTargets::is_relay_address(const sockaddr* address) {
+  return address->sa_family == AF_INET && !sa_is_private(address) && !sa_is_link_local(address) && !sa_is_loopback(address);
+}
+
 void
 HolePunchTargets::wait_for_relay(const sockaddr* target) {
   auto& entry = use(target);
@@ -47,13 +52,16 @@ HolePunchTargets::waiting() const {
 }
 
 std::optional<HashString>
-HolePunchTargets::next_relay(const sockaddr* target) const {
+HolePunchTargets::next_relay(const sockaddr* target, const std::function<bool(const HashString&)>& is_preferred) const {
   auto itr = m_targets.find(sa_inet_union_from_sa(target));
 
   if (itr == m_targets.end() || itr->second.relays.empty())
     return std::nullopt;
 
-  return itr->second.relays.front();
+  auto& relays    = itr->second.relays;
+  auto  preferred = std::find_if(relays.begin(), relays.end(), is_preferred);
+
+  return preferred != relays.end() ? *preferred : relays.front();
 }
 
 void

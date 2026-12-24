@@ -74,6 +74,8 @@ private:
 
   void                retry_silent_peer(Handshake* handshake, bool is_utp);
 
+  bool                wants_utp_relay(const sockaddr* sa, DownloadProtocol* download) const;
+
   value_type          find_and_erase(Handshake* handshake);
 
   static ProtocolExtension DefaultExtensions;
