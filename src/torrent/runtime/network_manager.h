@@ -2,12 +2,18 @@
 #define LIBTORRENT_TORRENT_RUNTIME_NETWORK_MANAGER_H
 
 #include <mutex>
+#include <utility>
+#include <vector>
 #include <torrent/common.h>
 #include <torrent/net/types.h>
 
 namespace torrent {
 
 class Manager;
+
+namespace net {
+class UtpManager;
+}
 
 namespace net::proxy {
 class Proxy;
@@ -36,6 +42,12 @@ public:
   bool                listen_open(uint16_t first, uint16_t last);
   void                listen_close();
   void                listen_restart();
+
+  // Main thread only.
+  auto*               utp_manager();
+
+  // Counters of the uTP sockets since the start, for the client's status commands.
+  std::vector<std::pair<const char*, uint64_t>> utp_statistics() const;
 
   // Port number remains set after listen_close.
   uint16_t            listen_port() const;
@@ -72,6 +84,7 @@ protected:
 
 private:
   bool                listen_open_unsafe(uint16_t first, uint16_t last);
+  void                utp_open_unsafe();
   void                listen_close_unsafe();
   void                listen_restart_unsafe();
 
@@ -82,11 +95,13 @@ private:
   uint16_t                m_listen_port{};
 
   std::unique_ptr<tracker::DhtController> m_dht_controller;
+  std::unique_ptr<net::UtpManager>        m_utp_manager;
 };
 
 // We don't need locking for objects we initialize/destruct in the ctor/dtor.
 
 inline auto* NetworkManager::dht_controller() { return m_dht_controller.get(); }
+inline auto* NetworkManager::utp_manager()    { return m_utp_manager.get(); }
 
 } // namespace torrent::runtime
 
