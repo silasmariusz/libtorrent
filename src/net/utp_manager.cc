@@ -63,6 +63,7 @@ namespace torrent::net {
 namespace {
 
 constexpr auto     timer_interval          = 50ms;
+constexpr auto     timer_overdue           = 200ms;
 constexpr auto     device_queue_wait       = 1ms;
 constexpr int      udp_send_buffer_size    = 4 << 20;
 constexpr int      udp_receive_buffer_size = 16 << 20;
@@ -343,6 +344,8 @@ struct UtpManager::Internal : std::enable_shared_from_this<UtpManager::Internal>
   UtpAcceptPolicy::answer    last_answer{UtpAcceptPolicy::answer::accept};
 
   system::SchedulerEntry     task_timer;
+  uint64_t                   timer_started{};
+
   system::SchedulerEntry     task_absent;
 };
 
@@ -1623,8 +1626,16 @@ UtpManager::Internal::before_wait() {
   if (context == nullptr)
     return;
 
+  auto now = clock_microseconds(CLOCK_MONOTONIC);
+
+  // The scheduler goes by the time of day: when that is set back its tasks wait as long as the step was.
+  if (task_timer.is_scheduled() && now - timer_started > std::chrono::microseconds(timer_overdue).count()) {
+    this_thread::scheduler()->erase(&task_timer);
+    receive_timer();
+  }
+
   {
-    HeldClock clock(context, clock_microseconds(CLOCK_MONOTONIC));
+    HeldClock clock(context, now);
     utp_issue_deferred_acks(context);
   }
 
@@ -1644,8 +1655,11 @@ UtpManager::Internal::before_wait() {
 
 void
 UtpManager::Internal::start_timer() {
-  if (!task_timer.is_scheduled())
-    this_thread::scheduler()->wait_for(&task_timer, timer_interval);
+  if (task_timer.is_scheduled())
+    return;
+
+  this_thread::scheduler()->wait_for(&task_timer, timer_interval);
+  timer_started = clock_microseconds(CLOCK_MONOTONIC);
 }
 
 void

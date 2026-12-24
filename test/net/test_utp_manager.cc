@@ -5,6 +5,7 @@
 #include <array>
 #include <cstring>
 #include <optional>
+#include <thread>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -202,9 +203,28 @@ test_utp_manager::test_silent_request_is_given_up() {
   CPPUNIT_ASSERT_EQUAL(size_t{0}, open.manager.stream_count());
 }
 
+// As after the time of day was set back.
+void
+test_utp_manager::test_timers_run_when_the_scheduler_stands_still() {
+  m_main_thread->test_set_cached_time(0s);
+
+  OpenManager open;
+
+  open.send(packet_syn, 100, first_sequence_number, 0);
+  poll_once();
+  CPPUNIT_ASSERT_EQUAL(size_t{1}, open.manager.stream_count());
+
+  m_main_thread->test_add_cached_time(31s);
+  std::this_thread::sleep_for(250ms);
+  poll_once();
+
+  CPPUNIT_ASSERT_EQUAL(size_t{0}, open.manager.stream_count());
+}
+
 #else
 
 void test_utp_manager::test_flood_of_requests_leaves_room() {}
 void test_utp_manager::test_silent_request_is_given_up() {}
+void test_utp_manager::test_timers_run_when_the_scheduler_stands_still() {}
 
 #endif
