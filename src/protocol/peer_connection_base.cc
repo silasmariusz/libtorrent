@@ -996,9 +996,24 @@ PeerConnectionBase::send_pex_message() {
 }
 
 bool
+PeerConnectionBase::send_holepunch(const protocol::HolepunchMessage& message) {
+  if (!m_extensions->push_holepunch(message))
+    return false;
+
+  write_insert_poll_safe();
+  return true;
+}
+
+bool
 PeerConnectionBase::send_pending_extension() {
   if (!m_up.protocol->can_write_extension())
     return false;
+
+  // The two ends have to dial at the same moment.
+  if (m_extensions->has_holepunch()) {
+    write_prepare_extension(ProtocolExtension::UT_HOLEPUNCH, m_extensions->pop_holepunch());
+    return true;
+  }
 
   if (m_up.has_pending_pex() && send_pex_message())
     return true;
