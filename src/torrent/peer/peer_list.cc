@@ -29,7 +29,37 @@ is_unroutable_peer(const sockaddr* sa) {
   return sa_is_any(sa) || sa_is_broadcast(sa) || sa_is_loopback(sa) || sa_is_link_local(sa);
 }
 
+void
+check_seconds(const char* what, uint32_t v, uint32_t lo, uint32_t hi, bool whole_ticks) {
+  if (v < lo || v > hi || (whole_ticks && v % idle_peer_rules::tick != 0))
+    throw input_error(std::string(what) + ": " + std::to_string(v) + " is out of range (" + std::to_string(lo) + " to " +
+                      std::to_string(hi) + (whole_ticks ? ", a multiple of 30)" : ")"));
+}
+
 } // namespace
+
+void idle_peer_rules::set_timeout(uint32_t v)          { check_seconds("idle peer timeout", v, 30, 86400, false); s_timeout = v; }
+void idle_peer_rules::set_pass_interval(uint32_t v)    { check_seconds("idle peer pass interval", v, 30, 3600, true); s_pass_interval = v; }
+void idle_peer_rules::set_refuse_time(uint32_t v)      { check_seconds("idle peer refuse time", v, 0, 86400, false); s_refuse_time = v; }
+void idle_peer_rules::set_starved_timeout(uint32_t v)  { check_seconds("starved idle peer timeout", v, 30, 3600, false); s_starved_timeout = v; }
+void idle_peer_rules::set_starved_interval(uint32_t v) { check_seconds("starved check interval", v, 30, 600, true); s_starved_interval = v; }
+void idle_peer_rules::set_starved_ratio(uint32_t v)    { check_seconds("starved ratio", v, 0, 100, false); s_starved_ratio = v; }
+void idle_peer_rules::set_starved_floor(uint32_t v)    { check_seconds("starved floor", v, 0, 1u << 30, false); s_starved_floor = v; }
+
+void
+idle_peer_rules::reset() {
+  s_enabled          = default_enabled;
+  s_timeout          = default_timeout;
+  s_pass_interval    = default_pass_interval;
+  s_refuse_time      = default_refuse_time;
+  s_starved          = default_starved;
+  s_starved_timeout  = default_starved_timeout;
+  s_starved_interval = default_starved_interval;
+  s_starved_ratio    = default_starved_ratio;
+  s_starved_floor    = default_starved_floor;
+}
+
+static_assert(idle_peer_rules::default_refuse_time == PeerList::idle_refuse_seconds);
 
 ipv4_table PeerList::m_ipv4_table;
 
@@ -277,7 +307,7 @@ PeerList::connected(const sockaddr* sa, int flags) {
     if (peer_info->is_idle_dropped()) {
       auto since = static_cast<uint32_t>(this_thread::cached_seconds().count()) - peer_info->last_connection();
 
-      if (since < idle_refuse_seconds) {
+      if (since < idle_peer_rules::refuse_time()) {
         LT_LOG_EVENTS("connecting peer rejected: dropped as idle %" PRIu32 " s ago : %s", since, sa_pretty_str(sa).c_str());
         return nullptr;
       }
@@ -396,7 +426,8 @@ void
 PeerList::queue_redial(PeerInfo* peer_info) {
   auto now = static_cast<uint32_t>(this_thread::cached_seconds().count());
 
-  if (peer_info->listen_port() == 0 || peer_info->failed_counter() != 0 || peer_info->is_unwanted())
+  if (peer_info->listen_port() == 0 || peer_info->failed_counter() != 0 || peer_info->is_unwanted() ||
+      peer_info->is_idle_dropped())
     return;
 
   if (peer_info->last_redial() != 0 && now - peer_info->last_redial() < redial_interval) {

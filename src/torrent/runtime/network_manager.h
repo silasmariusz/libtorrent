@@ -37,6 +37,12 @@ public:
   void                listen_close();
   void                listen_restart();
 
+  // The UDP socket on the listen port that turns a uTP connection request down at once (ST_RESET), so a peer that
+  // tries uTP first goes on to TCP without waiting for its uTP timeout. Opened with the listen sockets when the DHT
+  // has a port of its own; closed with them, and by the DHT when it is about to take the listen port.
+  void                utp_refuse_close();
+  uint32_t            utp_refuse_count() const;
+
   // Port number remains set after listen_close.
   uint16_t            listen_port() const;
   uint16_t            listen_port_or_throw() const;
@@ -72,6 +78,7 @@ protected:
 
 private:
   bool                listen_open_unsafe(uint16_t first, uint16_t last);
+  void                utp_refuse_open_unsafe();
   void                listen_close_unsafe();
   void                listen_restart_unsafe();
 

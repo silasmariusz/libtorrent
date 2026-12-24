@@ -8,15 +8,16 @@
 
 namespace torrent {
 
-// A download's own rate, looked at once a tick (30 seconds). A tick is starved when it brought less than 2 KiB/s, or
-// less than a tenth of the download's average rate over the last ten minutes; the download is stalled after two
-// starved ticks in a row. The ten minutes are a Rate of KiB, so a tick of any size fits Rate::insert().
+// A download's own rate, looked at every idle_peer_rules::starved_interval() (30 seconds). A look is starved when it
+// brought less than idle_peer_rules::starved_floor() bytes a second (2 KiB/s), or less than starved_ratio() percent of
+// the download's average rate over the last ten minutes (10); 0 switches either test off. The download is stalled
+// after two starved looks in a row. The ten minutes are a Rate of KiB, so a look of any size fits Rate::insert().
 class StallWatch {
 public:
   static constexpr uint32_t history_seconds = 10 * 60;
   static constexpr uint32_t tick_seconds    = 30;
-  static constexpr uint64_t floor_rate      = 2 * 1024;
-  static constexpr uint64_t ratio           = 10;
+  static constexpr uint64_t floor_rate      = 2 * 1024;  // idle_peer_rules::default_starved_floor
+  static constexpr uint64_t ratio           = 10;        // a tenth: idle_peer_rules::default_starved_ratio percent
   static constexpr uint32_t stalled_after   = 2;
 
   // total: the download's whole received count. Returns whether the download is stalled.

@@ -3,8 +3,16 @@
 #include "torrent/runtime/network_manager.h"
 
 #include <cassert>
+#include <cinttypes>
+#include <cstring>
 
 #include "net/listen.h"
+#include "net/socket_datagram.h"
+#include "torrent/net/fd.h"
+#include "torrent/net/socket_address.h"
+#include "torrent/runtime/socket_manager.h"
+#include "torrent/system/poll.h"
+#include "torrent/system/types.h"
 #include "torrent/exceptions.h"
 #include "torrent/runtime/client_config.h"
 #include "torrent/runtime/network_config.h"
@@ -18,7 +26,158 @@
 #define LT_LOG_ERROR(log_fmt, ...)                                     \
   lt_log_print(LOG_ERRORS, "runtime::network_manager : " log_fmt, __VA_ARGS__);
 
+#define LT_LOG_REFUSE(log_fmt, ...)                                    \
+  lt_log_print(LOG_CONNECTION_LISTEN, "utp_refuse: " log_fmt, __VA_ARGS__);
+
 namespace torrent::runtime {
+
+namespace {
+
+// libtorrent speaks BitTorrent over TCP only. libtorrent-rasterbar and Transmission dial a peer they know nothing
+// about with uTP (BEP 29) first, and neither reads the ICMP port unreachable that an empty UDP port sends back:
+// rasterbar goes on to TCP after its 3 s uTP connect timeout, Transmission after about 21 s of SYN retries, with
+// what is left of its 30 s handshake timer for TCP. A uTP stack that answers a SYN with ST_RESET ends that wait in
+// one round trip, and both go on to TCP at once. This socket is that answer and nothing more: it never accepts a
+// uTP connection. docs/research/seed-protocols.md (Rtorrent 16).
+class UtpRefuse : public SocketDatagram {
+public:
+  static constexpr unsigned int max_read_datagrams = 64;
+  static constexpr uint32_t     max_resets_per_second = 256;
+  static constexpr size_t       header_size = 20;
+  static constexpr uint8_t      st_syn_v1 = (4 << 4) | 1;
+  static constexpr uint8_t      st_reset_v1 = (3 << 4) | 1;
+
+  ~UtpRefuse() override { close(); }
+
+  const char*         type_name() const override { return "utp_refuse"; }
+
+  bool                open(const sockaddr* bind_address, const std::string& device_name, uint16_t port, bool v6only);
+  void                close();
+
+  uint32_t            count() const { return m_count; }
+
+  void                event_read() override;
+  void                event_write() override {}
+  void                event_error() override {}
+
+  // The reply to one datagram: false when it is not a uTP version 1 SYN.
+  static bool         make_reset(const uint8_t* packet, size_t length, uint8_t* reply, uint32_t now_us);
+
+private:
+  uint32_t            m_count{};
+  int64_t             m_second{};
+  uint32_t            m_second_count{};
+};
+
+bool
+UtpRefuse::make_reset(const uint8_t* packet, size_t length, uint8_t* reply, uint32_t now_us) {
+  if (length < header_size || packet[0] != st_syn_v1)
+    return false;
+
+  std::memset(reply, 0, header_size);
+  reply[0] = st_reset_v1;
+  // connection_id: the SYN carries the id the dialler receives on, which is the one every answer must carry.
+  reply[2] = packet[2];
+  reply[3] = packet[3];
+  reply[4] = static_cast<uint8_t>(now_us >> 24);
+  reply[5] = static_cast<uint8_t>(now_us >> 16);
+  reply[6] = static_cast<uint8_t>(now_us >> 8);
+  reply[7] = static_cast<uint8_t>(now_us);
+  // ack_nr: the SYN's seq_nr
+  reply[18] = packet[16];
+  reply[19] = packet[17];
+  return true;
+}
+
+bool
+UtpRefuse::open(const sockaddr* bind_address, const std::string& device_name, uint16_t port, bool v6only) {
+  fd_flags open_flags = fd_flag_datagram | fd_flag_nonblock;
+
+  if (bind_address->sa_family == AF_INET)
+    open_flags |= fd_flag_v4only;
+  else if (v6only)
+    open_flags |= fd_flag_v6only;
+
+  int fd = fd_open(open_flags);
+
+  if (fd == -1) {
+    LT_LOG_REFUSE("could not open datagram socket : %s", system::errno_enum_str(errno).c_str());
+    return false;
+  }
+
+  auto address = sa_copy(bind_address);
+  sa_set_port(address.get(), port);
+
+  if ((!device_name.empty() && !fd_bind_to_device(fd, device_name.c_str(), bind_address->sa_family)) ||
+      !fd_bind(fd, address.get())) {
+    LT_LOG_REFUSE("could not bind : %s : %s", sa_pretty_str(address.get()).c_str(), system::errno_enum_str(errno).c_str());
+    fd_close(fd);
+    return false;
+  }
+
+  set_file_descriptor(fd);
+
+  runtime::socket_manager()->register_event_or_throw(this, runtime::category_internal, [this]() {
+      this_thread::poll()->open(this);
+      this_thread::poll()->insert_read(this);
+    });
+
+  LT_LOG_REFUSE("opened : %s", sa_pretty_str(address.get()).c_str());
+  return true;
+}
+
+void
+UtpRefuse::close() {
+  if (!is_open())
+    return;
+
+  runtime::socket_manager()->close_event_or_throw(this, [this]() {
+      this_thread::poll()->remove_and_close(this);
+      fd_close_and_clear(file_descriptor_ref());
+    });
+
+  LT_LOG_REFUSE("closed : refused:%" PRIu32, m_count);
+}
+
+void
+UtpRefuse::event_read() {
+  for (unsigned int count = 0; count < max_read_datagrams; ++count) {
+    uint8_t     buffer[64];
+    uint8_t     reply[header_size];
+    sockaddr_in6 from_raw{};
+    auto*       from = reinterpret_cast<sockaddr*>(&from_raw);
+
+    int read = read_datagram_sa(buffer, sizeof(buffer), from, sizeof(from_raw));
+
+    if (read < 0)
+      break;
+
+    auto now = this_thread::cached_time();
+    auto now_us = static_cast<uint32_t>(now.count());
+
+    if (!make_reset(buffer, static_cast<size_t>(read), reply, now_us))
+      continue;
+
+    // No amplification (20 bytes for at least 20), and a cap on how many a second, for a flood of forged SYNs.
+    auto second = std::chrono::duration_cast<std::chrono::seconds>(now).count();
+
+    if (second != m_second) {
+      m_second = second;
+      m_second_count = 0;
+    }
+
+    if (++m_second_count > max_resets_per_second)
+      continue;
+
+    if (write_datagram_sa(reply, header_size, from) == static_cast<int>(header_size))
+      m_count++;
+  }
+}
+
+std::unique_ptr<UtpRefuse> utp_refuse_inet;
+std::unique_ptr<UtpRefuse> utp_refuse_inet6;
+
+} // namespace
 
 NetworkManager::NetworkManager()
   : m_listen_inet(new Listen),
@@ -59,6 +218,57 @@ NetworkManager::cleanup() {
 
   m_dht_controller->stop();
   listen_close_unsafe();
+}
+
+void
+NetworkManager::utp_refuse_close() {
+  if (utp_refuse_inet)
+    utp_refuse_inet->close();
+  if (utp_refuse_inet6)
+    utp_refuse_inet6->close();
+}
+
+uint32_t
+NetworkManager::utp_refuse_count() const {
+  return (utp_refuse_inet ? utp_refuse_inet->count() : 0) + (utp_refuse_inet6 ? utp_refuse_inet6->count() : 0);
+}
+
+// Only when the DHT is on a port of its own: a DHT without an override port takes the listen port, and its socket
+// must find the port free.
+void
+NetworkManager::utp_refuse_open_unsafe() {
+  utp_refuse_close();
+
+  if (m_listen_port == 0)
+    return;
+
+  auto dht_port = network_config()->override_dht_port();
+
+  if (dht_port == 0 || dht_port == m_listen_port) {
+    LT_LOG_REFUSE("not opened : the dht may use the listen port : listen:%" PRIu16 " dht:%" PRIu16, m_listen_port, dht_port);
+    return;
+  }
+
+  NetworkConfig::listen_addresses listen_addresses;
+
+  {
+    auto nw_config    = network_config();
+    auto config_guard = nw_config->lock_guard();
+    listen_addresses  = nw_config->listen_addresses_unsafe();
+  }
+
+  auto [inet_address, inet_device_name, inet6_address, inet6_device_name, block_ipv4in6] = listen_addresses;
+
+  if (!utp_refuse_inet)
+    utp_refuse_inet = std::make_unique<UtpRefuse>();
+  if (!utp_refuse_inet6)
+    utp_refuse_inet6 = std::make_unique<UtpRefuse>();
+
+  if (inet_address != nullptr)
+    utp_refuse_inet->open(inet_address.get(), inet_device_name, m_listen_port, false);
+
+  if (inet6_address != nullptr)
+    utp_refuse_inet6->open(inet6_address.get(), inet6_device_name, m_listen_port, inet_address != nullptr || block_ipv4in6);
 }
 
 // TODO: Log here
@@ -224,6 +434,7 @@ NetworkManager::listen_open_unsafe(uint16_t first, uint16_t last) {
       return false;
 
     m_listen_port = m_listen_inet->port();
+    utp_refuse_open_unsafe();
     return true;
   }
 
@@ -232,6 +443,7 @@ NetworkManager::listen_open_unsafe(uint16_t first, uint16_t last) {
       return false;
 
     m_listen_port = m_listen_inet->port();
+    utp_refuse_open_unsafe();
     return true;
   }
 
@@ -240,6 +452,7 @@ NetworkManager::listen_open_unsafe(uint16_t first, uint16_t last) {
       return false;
 
     m_listen_port = m_listen_inet6->port();
+    utp_refuse_open_unsafe();
     return true;
   }
 
@@ -252,6 +465,7 @@ NetworkManager::listen_close_unsafe() {
 
   m_listen_inet->close();
   m_listen_inet6->close();
+  utp_refuse_close();
 }
 
 void

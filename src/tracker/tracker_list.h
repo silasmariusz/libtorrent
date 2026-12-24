@@ -80,6 +80,11 @@ public:
   uint32_t            key() const                             { return m_key; }
 
   int32_t             numwant() const                         { return m_numwant; }
+
+  // What the last announce of this download said was left (-1 before the first), and what is left now
+  // (rtorrent16 patch, TrackerController::send_update_if_left_changed).
+  int64_t             left_told() const                       { return m_left_told; }
+  uint64_t            left_now() const;
   void                set_numwant(int32_t n)                  { m_numwant = n; }
 
   iterator            find(const tracker::Tracker& tb)        { return std::find(begin(), end(), tb); }
@@ -132,6 +137,7 @@ private:
   // TODO: Key should be part of download static info.
   uint32_t             m_key{0};
   std::atomic<int32_t> m_numwant{-1};
+  int64_t              m_left_told{-1};
 
   std::function<uint32_t(tracker::Tracker, AddressList*)>   m_slot_success;
   std::function<void(tracker::Tracker, const std::string&)> m_slot_failed;

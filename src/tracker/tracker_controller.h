@@ -35,6 +35,10 @@ public:
   static constexpr int flag_failure_mode     = 0x40;
   static constexpr int flag_promiscuous_mode = 0x80;
 
+  // A completion no tracker has answered yet. It outlives mask_send: a stop, a start or a plain update in between
+  // does not throw it away; the next answered announce of this download is followed by it (rtorrent16 patch).
+  static constexpr int flag_completed_owed   = 0x100;
+
   static constexpr int mask_send = flag_send_update | flag_send_start | flag_send_stop | flag_send_completed;
 
   static constexpr int enable_dont_reset_stats = 0x1;
@@ -49,6 +53,7 @@ public:
   bool                is_requesting() const       { return m_flags & flag_requesting; }
   bool                is_failure_mode() const     { return m_flags & flag_failure_mode; }
   bool                is_promiscuous_mode() const { return m_flags & flag_promiscuous_mode; }
+  bool                is_completed_owed() const   { return m_flags & flag_completed_owed; }
   bool                is_timeout_queued() const;
   bool                is_scrape_queued() const;
 
@@ -67,6 +72,11 @@ public:
   void                send_stop_event();
   void                send_completed_event();
   void                send_update_event();
+
+  // After a start that tells the trackers nothing (start_skip_tracker: the resume after a hash check): an update
+  // now when a check changed what is left since they were last told, so a torrent a check completed is a seed to
+  // them at once rather than at the next regular announce (rtorrent16 patch).
+  void                send_update_if_left_changed();
 
   void                close();
 
@@ -97,6 +107,10 @@ private:
 
   void                do_timeout();
   void                do_scrape();
+
+  // Sends the owed completion to every tracker in use that is free and not inside its failure backoff; true when
+  // one was sent or one is still answering (rtorrent16 patch).
+  bool                send_owed_completed();
 
   void                update_timeout(uint32_t seconds_to_next);
 

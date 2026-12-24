@@ -9,6 +9,7 @@
 #include "protocol/peer_connection_state.h"
 #include "protocol/protocol_base.h"
 #include "protocol/request_list.h"
+#include "protocol/upload_reader.h"
 #include "torrent/system/poll.h"
 #include "torrent/peer/choke_status.h"
 #include "torrent/peer/peer.h"
@@ -48,6 +49,12 @@ public:
   const auto&         up() const                      { return m_up; }
   const auto&         down() const                    { return m_down; }
 
+  // A slot taken back by the download slot rotation (choke_queue::rotate_entry) keeps the torrent interested
+  // (StateDown::keep_interest). sent_nothing: its idle clock ran while it held the slot; such a peer stays charged
+  // while it waits (StateDown::is_idle_slot), so a silent peer passing through slots is still closed as idle.
+  void                keep_down_interest(bool sent_nothing = false);
+  bool                is_down_slot_idle() const       { return m_down.is_idle_slot(); }
+
   void                set_upload_snubbed(bool v);
 
   bool                is_seeder() const               { return m_peer_chunks.is_seeder(); }
@@ -81,6 +88,10 @@ public:
   // Returns 0 to keep the connection, else the ConnectionList::disconnect_* flags to close it with.
   virtual int         receive_keepalive() = 0;
 
+  // The idle look alone, for the idle pass between keepalive passes (DownloadProtocol::idle_pass_due): 0, or
+  // ConnectionList::disconnect_idle. Only a leeching connection keeps an idle clock.
+  virtual int         receive_idle_check()            { return 0; }
+
   bool                receive_upload_choke(bool choke);
   bool                receive_download_choke(bool choke);
 
@@ -106,9 +117,20 @@ protected:
   auto&               down_mutable();
 
   void                load_up_chunk();
+  void                up_chunk_preload(uint32_t preload_type);
 
   void                read_request_piece(const Piece& p);
   void                read_cancel_piece(const Piece& p);
+
+  // Reads the body of a fast extension message, returns false if it isn't all in the buffer yet.
+  bool                read_fast_message(ProtocolBase::Protocol command);
+  void                read_allowed_fast(uint32_t index);
+  void                read_rejected_request(const Piece& p);
+
+  // A peer with the fast extension gets an answer to every request, the piece or a reject.
+  void                reject_request(const Piece& p);
+  void                reject_upload_queue();
+  void                write_rejected_requests();
 
   void                write_prepare_piece();
   void                write_prepare_extension(int type, const DataBuffer& message);
@@ -135,10 +157,14 @@ protected:
   void                up_chunk_release();
 
   bool                should_request();
+  bool                should_request_allowed_fast();
   bool                try_request_pieces();
 
   bool                send_pex_message();
   bool                send_pending_extension();
+
+  // Moves the idle clock and returns ConnectionList::disconnect_idle when it reached DownloadInfo::peer_idle_timeout().
+  int                 check_idle();
 
   DownloadProtocol*   m_download{};
 
@@ -152,6 +178,8 @@ protected:
 
   DataBuffer          m_extension_message;
   uint32_t            m_extension_offset;
+
+  UploadReader        m_upload_reader;
 
   std::unique_ptr<EncryptBuffer> m_encrypt_buffer;
 

@@ -60,6 +60,8 @@ struct StateUp : StateBase {
 
   Piece               piece;
 
+  uint32_t            preload_end{};
+
 private:
   bool                m_send_choked{};
   int                 m_send_pex_mask{};
@@ -96,6 +98,11 @@ struct StateDown : StateBase {
   void                 update_idle_time(const StateUp& up, uint64_t down_total, uint64_t up_total);
   std::chrono::seconds idle_time() const;
 
+  // Its slot was taken back by the download slot rotation after it sent nothing there
+  // (PeerConnectionBase::keep_down_interest): it stays charged while it waits for a slot again.
+  bool                is_idle_slot() const;
+  void                set_idle_slot(bool v);
+
   bool                has_pending_request() const;
   void                schedule_request();
   void                clear_pending_request();
@@ -118,6 +125,7 @@ private:
   uint64_t             m_idle_up_total{};
   bool                 m_idle_was_waiting{};  // It kept us waiting at the last look.
   bool                 m_idle_was_unchoked{}; // It unchoked us since the last look.
+  bool                 m_idle_slot{};
 };
 
 inline bool StateUp::is_choked() const                    { return choke.choked(); }
@@ -161,6 +169,8 @@ inline void StateDown::clear_pending_request()            { m_request_pending = 
 inline void StateDown::set_pending_request(bool pending)  { m_request_pending = pending; }
 
 inline std::chrono::seconds StateDown::idle_time() const  { return m_idle_time; }
+inline bool StateDown::is_idle_slot() const               { return m_idle_slot; }
+inline void StateDown::set_idle_slot(bool v)              { m_idle_slot = v; }
 
 // Restore withheld interest unless the download is complete.
 inline bool StateDown::restore_interest(bool download_done) {
@@ -210,13 +220,15 @@ inline void StateDown::update_idle_time(const StateUp& up, uint64_t down_total, 
     m_idle_was_unchoked = false;
     m_idle_was_waiting  = false;
     m_idle_time         = std::chrono::seconds{};
+    m_idle_slot         = false;
   }
 
   if (!is_interested()) {
     m_idle_was_waiting = false;
 
-  } else if (is_unchoked() && !is_local_unchoked()) {
-    // It unchoked us, and our own download slots keep us from asking it: the wait is ours.
+  } else if (is_unchoked() && !is_local_unchoked() && !m_idle_slot) {
+    // It unchoked us, and our own download slots keep us from asking it: the wait is ours. Rtorrent 16: not after
+    // it sent nothing in a slot (is_idle_slot).
     m_idle_was_waiting = false;
 
   } else if (up.is_interested()) {

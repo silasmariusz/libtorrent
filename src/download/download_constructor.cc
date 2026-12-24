@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <ranges>
 
 #include "manager.h"
@@ -247,6 +248,11 @@ DownloadConstructor::parse_multi_files(const Object& b, uint32_t chunk_size) {
   std::vector<FileList::split_type> split_list;
   split_list.reserve(object_list.size());
 
+  // BEP 47 names a padding file ".pad/<length>", so a torrent made by libtorrent 2.x (hybrid, or with aligned files)
+  // carries one path for every padding file of the same length. Padding files are never made on disk; the second and
+  // later ones get a name of their own ("<length>.2", ...) so the check below still refuses any other shared path.
+  std::map<std::string, int> padding_seen;
+
   for (const auto& object : object_list) {
     Path path;
 
@@ -270,6 +276,20 @@ DownloadConstructor::parse_multi_files(const Object& b, uint32_t chunk_size) {
     if (object.has_key_string("attr")) {
       if (object.get_key_string("attr").find('p') != std::string::npos)
         attr_flags |= File::flag_attr_padding;
+    }
+
+    if (attr_flags & File::flag_attr_padding) {
+      int seen = ++padding_seen[path.as_string()];
+
+      if (seen > 1) {
+        Path unique;
+
+        for (auto itr = path.begin(); itr + 1 != path.end(); ++itr)
+          unique.push_back_component(itr->str());
+
+        unique.push_back_component(path.back().str() + "." + std::to_string(seen));
+        path = std::move(unique);
+      }
     }
 
     split_list.emplace_back(length, path, attr_flags);

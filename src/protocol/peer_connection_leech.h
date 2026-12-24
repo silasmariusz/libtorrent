@@ -28,6 +28,7 @@ public:
   void                initialize_custom() override;
   void                update_interested() override;
   int                 receive_keepalive() override;
+  int                 receive_idle_check() override   { return type == download::Download::CONNECTION_LEECH ? check_idle() : 0; }
 
   void                event_read() override;
   void                event_write() override;

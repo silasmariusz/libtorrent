@@ -2,19 +2,24 @@
 
 #include "protocol/peer_connection_base.h"
 
+#include <algorithm>
 #include <cstdio>
 
 #include "data/chunk_iterator.h"
 #include "data/chunk_list.h"
+#include "data/thread_disk.h"
 #include "download/chunk_statistics.h"
 #include "download/download_protocol.h"
 #include "download/peer_exchange.h"
+#include "manager.h"
 #include "protocol/encryption_info.h"
 #include "protocol/extensions.h"
 #include "torrent/data/block.h"
+#include "torrent/data/file_manager.h"
 #include "torrent/download/choke_group.h"
 #include "torrent/download_info.h"
 #include "torrent/net/fd.h"
+#include "torrent/net/socket_address.h"
 #include "torrent/peer/connection_list.h"
 #include "torrent/runtime/socket_manager.h"
 #include "torrent/runtime/memory_manager.h"
@@ -96,6 +101,15 @@ PeerConnectionBase::initialize(DownloadProtocol* download, PeerInfo* peerInfo, i
   m_peer_chunks.download_throttle()->set_list_iterator(m_down.protocol->throttle()->end());
   m_peer_chunks.download_throttle()->slot_activate() = [this] { this_thread::poll()->insert_read(this); };
 
+  m_upload_reader.initialize(m_download->chunk_list(), ThreadDisk::thread_disk()->chunk_read_queue());
+  m_upload_reader.slot_is_valid_block()   = [this](const auto& block) {
+      return m_download->file_list()->is_valid_piece(block) && m_download->file_list()->bitfield()->get(block.index());
+    };
+  m_upload_reader.slot_next_block_ready() = [this] { write_insert_poll_safe(); };
+
+  if (manager->file_manager()->advise_random())
+    m_upload_reader.set_min_read_length(0);
+
   request_list()->set_delegator(m_download->delegator());
   request_list()->set_peer_chunks(&m_peer_chunks);
 
@@ -144,6 +158,7 @@ PeerConnectionBase::cleanup() {
   // TODO: Verify that transfer counter gets modified by this...
   m_request_list.clear();
 
+  m_upload_reader.clear();
   up_chunk_release();
   down_chunk_release();
 
@@ -184,6 +199,21 @@ PeerConnectionBase::set_peer_exchange(bool state) {
     m_up.schedule_pex_disable();
     m_extensions->unset_local_enabled(ProtocolExtension::UT_PEX);
   }
+}
+
+int
+PeerConnectionBase::check_idle() {
+  m_down.update_idle_time(m_up, m_peer_chunks.download_throttle()->rate()->total(), m_peer_chunks.upload_throttle()->rate()->total());
+
+  auto timeout = m_download->info()->peer_idle_timeout();
+
+  if (timeout == std::chrono::seconds{} || m_down.idle_time() < timeout)
+    return 0;
+
+  lt_log_print_info(LOG_PEER_LIST_EVENTS, m_download->info(), "peer_list : closed idle peer : %s : idle:%llds incoming:%i stalled:%i",
+                    sa_pretty_str(m_peerInfo->socket_address()).c_str(), static_cast<long long>(m_down.idle_time().count()),
+                    static_cast<int>(m_peerInfo->is_incoming()), static_cast<int>(m_download->info()->is_stalled()));
+  return ConnectionList::disconnect_idle;
 }
 
 void
@@ -286,6 +316,7 @@ PeerConnectionBase::receive_download_choke(bool choke) {
   } else {
     m_down.schedule_request();
     m_down.clear_interest_withheld();
+    m_down.set_idle_slot(false);
 
     if (!m_down.is_interested()) {
       // We were marked as not interested by the cycling choke and
@@ -314,6 +345,9 @@ PeerConnectionBase::load_up_chunk() {
     if (lt_log_is_valid(LOG_INSTRUMENTATION_MINCORE))
       log_mincore_stats_func(m_up.chunk.chunk()->is_incore(m_up.piece.offset(), m_up.piece.length()), false, m_incore_continous);
 
+    if (m_up.preload_end != 0)
+      up_chunk_preload(runtime::memory_manager()->preload_type());
+
     return;
   }
 
@@ -335,6 +369,11 @@ PeerConnectionBase::load_up_chunk() {
     log_mincore_stats_func(m_up.chunk.chunk()->is_incore(m_up.piece.offset(), m_up.piece.length()), true, m_incore_continous);
 
   m_incore_continous = true;
+  m_up.preload_end   = 0;
+
+  // Read ahead by m_upload_reader, a preload would only make this thread wait for the disk.
+  if (m_upload_reader.has_block(m_up.piece))
+    return;
 
   // Also check if we've already preloaded in the recent past, even
   // past unmaps.
@@ -347,6 +386,7 @@ PeerConnectionBase::load_up_chunk() {
 
   if (m_up.chunk.object()->time_preloaded() + 60s >= this_thread::cached_time()) {
     memory_manager->increment_stats_not_preloaded();
+    up_chunk_preload(preload_type);
     return;
   }
 
@@ -360,7 +400,33 @@ PeerConnectionBase::load_up_chunk() {
   memory_manager->increment_stats_preloaded();
 
   m_up.chunk.object()->set_time_preloaded(this_thread::cached_time());
-  m_up.chunk.chunk()->preload(m_up.piece.offset(), m_up.chunk.chunk()->chunk_size(), (preload_type == 1));
+  up_chunk_preload(preload_type);
+}
+
+void
+PeerConnectionBase::up_chunk_preload(uint32_t preload_type) {
+  if (preload_type == 0)
+    return;
+
+  auto piece_end = m_up.piece.offset() + m_up.piece.length();
+
+  if (piece_end + m_up.piece.length() <= m_up.preload_end)
+    return;
+
+  auto first = std::max(m_up.preload_end, m_up.piece.offset());
+  auto last  = std::max(piece_end, m_peer_chunks.upload_queue_end(m_up.piece.index()));
+
+  // Requests jump forward, preload only this block until the peer gets past the jump.
+  if (last - piece_end > m_peer_chunks.upload_queue_length(m_up.piece.index()) + (1 << 17))
+    last = piece_end;
+
+  last = std::min(last, m_up.chunk.chunk()->chunk_size());
+
+  if (last <= first)
+    return;
+
+  m_up.chunk.chunk()->preload(first, last - first, (preload_type == 1));
+  m_up.preload_end = last;
 }
 
 void
@@ -385,6 +451,12 @@ void
 PeerConnectionBase::event_error() {
   // The socket failed (a reset, an unreachable host): the peer's address can be dialled again.
   m_download->connection_list()->erase(this, ConnectionList::disconnect_available);
+}
+
+void
+PeerConnectionBase::keep_down_interest(bool sent_nothing) {
+  m_down.set_idle_slot(sent_nothing);
+  m_down.keep_interest();
 }
 
 bool
@@ -811,17 +883,17 @@ PeerConnectionBase::up_chunk_release() {
 
 void
 PeerConnectionBase::read_request_piece(const Piece& p) {
-  auto* upload_queue = m_peer_chunks.upload_queue();
-
   if (m_up.is_choked() ||
-      upload_queue->size() >= ProtocolExtension::max_request_queue_size ||
+      m_peer_chunks.upload_queue()->size() >= ProtocolExtension::max_request_queue_size ||
       p.length() > (1 << 17)) {
     LT_LOG_PIECE_EVENTS("(up)   request_ignored  %" PRIu32 " %" PRIu32 " %" PRIu32,
                         p.index(), p.offset(), p.length());
+    reject_request(p);
     return;
   }
 
-  if (!upload_queue->insert_back(p)) {
+  // A repeated request gets the answer of the first one.
+  if (!m_peer_chunks.upload_queue_insert(p)) {
     LT_LOG_PIECE_EVENTS("(up)   request_ignored  %" PRIu32 " %" PRIu32 " %" PRIu32,
                         p.index(), p.offset(), p.length());
     return;
@@ -835,18 +907,135 @@ PeerConnectionBase::read_request_piece(const Piece& p) {
 
 void
 PeerConnectionBase::read_cancel_piece(const Piece& p) {
-  if (m_peer_chunks.upload_queue()->erase(p)) {
+  if (m_peer_chunks.upload_queue_erase(p)) {
     LT_LOG_PIECE_EVENTS("(up)   cancel_requested %" PRIu32 " %" PRIu32 " %" PRIu32,
                         p.index(), p.offset(), p.length());
+    reject_request(p);
   } else {
     LT_LOG_PIECE_EVENTS("(up)   cancel_ignored   %" PRIu32 " %" PRIu32 " %" PRIu32,
                         p.index(), p.offset(), p.length());
   }
 }
 
+bool
+PeerConnectionBase::read_fast_message(ProtocolBase::Protocol command) {
+  if (!m_peerInfo->supports_fast())
+    throw communication_error("Received a fast extension message from a peer that doesn't support it.");
+
+  switch (command) {
+  case ProtocolBase::HAVE_NONE:
+    // A peer that got the metadata of a magnet link while connected sends this late.
+    if (!m_peer_chunks.bitfield()->is_all_unset())
+      throw communication_error("Received HAVE_NONE from a peer that has pieces.");
+
+    return true;
+
+  case ProtocolBase::SUGGEST_PIECE:
+    // The chunk selector already picks the pieces the swarm needs the most.
+    if (!m_down.protocol->can_read_suggest_piece_body())
+      return false;
+
+    m_down.protocol->buffer()->read_32();
+    return true;
+
+  case ProtocolBase::ALLOWED_FAST:
+    if (!m_down.protocol->can_read_allowed_fast_body())
+      return false;
+
+    read_allowed_fast(m_down.protocol->buffer()->read_32());
+    return true;
+
+  case ProtocolBase::REJECT_REQUEST:
+    if (!m_down.protocol->can_read_reject_request_body())
+      return false;
+
+    read_rejected_request(m_down.protocol->read_request());
+    return true;
+
+  default:
+    throw communication_error("Received a fast extension message out of order.");
+  }
+}
+
+void
+PeerConnectionBase::read_allowed_fast(uint32_t index) {
+  m_peer_chunks.insert_allowed_fast(index);
+
+  if (!should_request_allowed_fast())
+    return;
+
+  m_down.schedule_request();
+  write_insert_poll_safe();
+}
+
+// The block is free for the other peers from here on. This peer isn't asked for more until its next
+// piece or keepalive tick, as an immediate request could be for the piece it just rejected.
+void
+PeerConnectionBase::read_rejected_request(const Piece& p) {
+  if (!request_list()->rejected(p)) {
+    LT_LOG_PIECE_EVENTS("(down) reject_ignored %" PRIu32 " %" PRIu32 " %" PRIu32,
+                        p.index(), p.offset(), p.length());
+    return;
+  }
+
+  LT_LOG_PIECE_EVENTS("(down) rejected %" PRIu32 " %" PRIu32 " %" PRIu32,
+                      p.index(), p.offset(), p.length());
+
+  // Don't ask again for a chunk the peer no longer sends while it chokes us.
+  if (!m_down.is_unchoked())
+    m_peer_chunks.erase_allowed_fast(p.index());
+
+  if (!request_list()->queued_empty())
+    return;
+
+  down_chunk_release();
+
+  if (!m_down.is_local_unchoked())
+    m_down.protocol->throttle()->erase(m_peer_chunks.download_throttle());
+}
+
+void
+PeerConnectionBase::reject_request(const Piece& p) {
+  if (!m_peerInfo->supports_fast())
+    return;
+
+  // A full upload queue and as many requests that crossed the choke are the most a well-behaved peer has.
+  if (m_peer_chunks.reject_queue()->size() >= 2 * ProtocolExtension::max_request_queue_size)
+    throw communication_error("Peer keeps sending requests without reading the rejects.");
+
+  m_peer_chunks.reject_queue()->push_back(p);
+  write_insert_poll_safe();
+}
+
+void
+PeerConnectionBase::reject_upload_queue() {
+  const auto* upload_queue = m_peer_chunks.upload_queue();
+
+  if (m_peerInfo->supports_fast())
+    m_peer_chunks.reject_queue()->insert(m_peer_chunks.reject_queue()->end(), upload_queue->begin(), upload_queue->end());
+
+  m_peer_chunks.upload_queue_clear();
+}
+
+void
+PeerConnectionBase::write_rejected_requests() {
+  auto* reject_queue = m_peer_chunks.reject_queue();
+
+  while (!reject_queue->empty() && m_up.protocol->can_write_reject_request()) {
+    auto& p = reject_queue->front();
+
+    m_up.protocol->write_reject_request(p);
+
+    LT_LOG_PIECE_EVENTS("(up)   rejected         %" PRIu32 " %" PRIu32 " %" PRIu32,
+                        p.index(), p.offset(), p.length());
+
+    reject_queue->pop_front();
+  }
+}
+
 void
 PeerConnectionBase::write_prepare_piece() {
-  m_up.piece = m_peer_chunks.upload_queue()->pop_front();
+  m_up.piece = m_peer_chunks.upload_queue_pop_front();
 
   // Move these checks somewhere else?
   if (!m_download->file_list()->is_valid_piece(m_up.piece) ||
@@ -900,6 +1089,13 @@ PeerConnectionBase::should_request() {
     return m_down.stall <= 1 || m_download->info()->down_rate()->rate() < (10 << 10);
 }
 
+// The connection has no download slot while the peer chokes it, so only use this when there is one to spare.
+bool
+PeerConnectionBase::should_request_allowed_fast() {
+  return !m_down.is_unchoked() && m_down.is_interested() && !m_peer_chunks.allowed_fast()->empty() &&
+    !m_download->choke_group()->down_queue()->is_full();
+}
+
 bool
 PeerConnectionBase::try_request_pieces() {
   if (request_list()->queued_empty())
@@ -920,7 +1116,8 @@ PeerConnectionBase::try_request_pieces() {
     int maxQueued = pipeSize - request_list()->queued_size();
     int maxPieces = std::max(std::min(maxRequests, maxQueued), 1);
 
-    std::vector<const Piece*> pieces = request_list()->delegate(maxPieces);
+    auto pieces = m_down.is_unchoked() ? request_list()->delegate(maxPieces) : request_list()->delegate_allowed_fast(maxPieces);
+
     if (pieces.empty()) {
       return false;
     }

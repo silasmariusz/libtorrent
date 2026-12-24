@@ -68,6 +68,8 @@ TrackerController::TrackerController(TrackerList* trackers, download::DownloadCo
 
       if (!(flags & runtime::download_start_skip_tracker))
         send_start_event();
+      else
+        send_update_if_left_changed();
     });
 
   context->do_stop.emplace_back([this, context](uint32_t flags) {
@@ -248,7 +250,7 @@ TrackerController::send_completed_event() {
   }
 
   m_flags &= ~mask_send;
-  m_flags |= flag_send_completed;
+  m_flags |= flag_send_completed | flag_completed_owed;
 
   if (!(m_flags & flag_active) || !m_tracker_list->has_in_use()) {
     LT_LOG_TRACKER_EVENTS("sending completed event : queued", 0);
@@ -290,6 +292,62 @@ TrackerController::send_update_event() {
     m_tracker_list->send_event(tracker, tracker::TrackerState::EVENT_NONE);
     break;
   }
+}
+
+void
+TrackerController::send_update_if_left_changed() {
+  if (!(m_flags & flag_active) || !m_tracker_list->has_usable())
+    return;
+
+  // An event on its way (a start, a stop, an owed completion) carries what is left; a download no tracker was told
+  // about yet has its first announce ahead of it.
+  if ((m_flags & mask_send & ~flag_send_update) || m_tracker_list->left_told() < 0)
+    return;
+
+  if (static_cast<uint64_t>(m_tracker_list->left_told()) == m_tracker_list->left_now())
+    return;
+
+  LT_LOG_TRACKER_EVENTS("left changed while no tracker was told : told:%" PRId64 " now:%" PRIu64,
+                        m_tracker_list->left_told(), m_tracker_list->left_now());
+
+  send_update_event();
+}
+
+bool
+TrackerController::send_owed_completed() {
+  bool     busy_or_sent = false;
+  uint32_t next_timeout = ~uint32_t();
+
+  for (auto tracker : *m_tracker_list) {
+    if (!tracker.is_in_use())
+      continue;
+
+    // An announce already on its way: its answer is followed by the completion (receive_success).
+    if (tracker.is_requesting_not_scrape()) {
+      busy_or_sent = true;
+      continue;
+    }
+
+    auto state = tracker.state();
+
+    if (state.failed_counter() != 0) {
+      auto wait = ext::next_timeout_seconds(state.failed_time_next(), this_thread::cached_seconds());
+
+      if (wait != 0) {
+        next_timeout = std::min<uint32_t>(next_timeout, wait);
+        continue;
+      }
+    }
+
+    m_tracker_list->send_event(tracker, tracker::TrackerState::EVENT_COMPLETED);
+    busy_or_sent = true;
+  }
+
+  if (!busy_or_sent && next_timeout != ~uint32_t())
+    update_timeout(next_timeout);
+
+  LT_LOG_TRACKER_EVENTS("sending owed completed event : %s", busy_or_sent ? "requesting" : "waiting for a tracker");
+  return busy_or_sent;
 }
 
 // Currently being used by send_event, fixme.
@@ -461,6 +519,19 @@ TrackerController::do_timeout() {
 
   tracker::TrackerState::event_enum send_event = current_send_event();
 
+  // Rtorrent 16: an owed completion (flag_completed_owed, set with every completion) goes here, before upstream's
+  // branch below: to each tracker in use, skipping one already announcing (its answer is followed by the completion)
+  // or inside its failure backoff (it gets the completion when the backoff ends).
+  if (send_event == tracker::TrackerState::EVENT_COMPLETED && (m_flags & flag_completed_owed) &&
+      m_tracker_list->has_in_use()) {
+    send_owed_completed();
+
+    if (m_slot_timeout)
+      m_slot_timeout();
+
+    return;
+  }
+
   // A completed event queued while disabled is sent now, not at the next announce.
   if (send_event == tracker::TrackerState::EVENT_COMPLETED &&
       !(m_flags & (flag_promiscuous_mode | flag_requesting | flag_failure_mode)) &&
@@ -564,9 +635,37 @@ TrackerController::receive_success(const tracker::Tracker& tracker, TrackerContr
   if (!(m_flags & flag_active))
     return m_slot_success(l);
 
+  bool completed_answered;
+
+  tracker.lock_and_call_state([&](const tracker::TrackerState& state) {
+      completed_answered = state.latest_event() == tracker::TrackerState::EVENT_COMPLETED;
+    });
+
   // if (<check if we have multiple trackers to send this event to, before we declare success>) {
   m_flags &= ~(mask_send | flag_promiscuous_mode | flag_failure_mode);
   // }
+
+  if (completed_answered)
+    m_flags &= ~flag_completed_owed;
+
+  // A stop, a start or a manual announce came between the completion and its answer: this answer was for that
+  // announce, and the completion goes now. Data that are no longer complete owe nothing; their next completion
+  // owes it again (rtorrent16 patch).
+  if ((m_flags & flag_completed_owed)) {
+    if (m_tracker_list->left_now() != 0) {
+      LT_LOG_TRACKER_EVENTS("owed completed event : dropped, the data are not complete", 0);
+      m_flags &= ~flag_completed_owed;
+
+    } else {
+      LT_LOG_TRACKER_EVENTS("owed completed event : sending after the answer", 0);
+      m_flags |= flag_send_completed;
+
+      if (send_owed_completed())
+        return m_slot_success(l);
+
+      m_flags &= ~flag_send_completed;
+    }
+  }
 
   // If we still have active trackers, skip the timeout.
 

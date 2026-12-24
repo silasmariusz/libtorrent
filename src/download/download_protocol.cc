@@ -73,11 +73,11 @@ DownloadProtocol::DownloadProtocol(download::DownloadContext* context)
         info()->set_last_active_time(this_thread::cached_seconds());
     });
 
-  m_context->do_tick.emplace_back([this](uint32_t) {
+  m_context->do_tick.emplace_back([this](uint32_t ticks) {
       if (!info()->is_open())
         return;
 
-      update_idle_peers();
+      update_idle_peers(ticks);
     });
   m_peer_exchange = std::make_unique<download::PeerExchange>(context, info(), connection_list(), peer_list());
 
@@ -115,6 +115,7 @@ DownloadProtocol::DownloadProtocol(download::DownloadContext* context)
   // Only set trivial values here, the rest is done in download::DownloadCore.
 
   m_delegator.slot_chunk_find() = [this](auto pc) { return m_chunk_selector->find(pc); };
+  m_delegator.slot_chunk_find_wanted() = [this](auto i) { return m_chunk_selector->find_wanted(i); };
   m_delegator.slot_chunk_size() = [this](auto i) { return file_list()->chunk_index_size(i); };
 
   m_delegator.transfer_list()->slot_canceled()  = [this](auto i) { m_chunk_selector->not_using_index(i); };
@@ -542,22 +543,36 @@ DownloadProtocol::receive_connect_peers() {
 }
 
 void
-DownloadProtocol::update_idle_peers() {
+DownloadProtocol::update_idle_peers(uint32_t ticks) {
+  // Rtorrent 16: the settings' defaults are upstream's numbers.
+  static_assert(std::chrono::seconds(idle_peer_rules::default_timeout) == DownloadProtocol::idle_peer_timeout);
+  static_assert(std::chrono::seconds(idle_peer_rules::default_starved_timeout) == DownloadProtocol::idle_peer_timeout_stalled);
+  static_assert(idle_peer_rules::default_starved_floor == StallWatch::floor_rate);
+  static_assert(idle_peer_rules::default_starved_ratio * StallWatch::ratio == 100);
+
   if (m_stall_watch == nullptr)
     return;
 
-  auto idle_timeout = [this](bool stalled) {
-    // Below min the download dials by itself, and a small swarm keeps every peer.
-    if (connection_list()->size() < connection_list()->min_size())
-      return std::chrono::seconds{};
+  auto tick    = idle_tick_for(ticks);
+  bool stalled = false;
 
-    return stalled ? idle_peer_timeout_stalled : idle_peer_timeout;
-  };
-
-  bool stalled = m_stall_watch->update(info()->down_rate()->total());
+  // Rtorrent 16: the rule and its starvation check can be turned off while the download runs. The watch starts
+  // afresh when they are on again, so a long gap is not one look.
+  if (!idle_peer_rules::enabled() || !idle_peer_rules::starved())
+    *m_stall_watch = StallWatch{};
+  else if (tick.check)
+    stalled = m_stall_watch->update(info()->down_rate()->total());
+  else
+    stalled = m_stall_watch->is_stalled();
 
   info()->change_flags(DownloadInfo::flag_stalled, stalled);
-  info()->set_peer_idle_timeout(idle_timeout(stalled));
+
+  // A limit only on the ticks a look is due, so pass_interval and starved_interval hold also on the keepalive pass,
+  // which moves every clock every 2 minutes whatever the limit.
+  if (idle_look_due(tick, stalled))
+    info()->set_peer_idle_timeout(idle_peer_limit_for(stalled, connection_list()->size(), connection_list()->min_size()));
+  else
+    info()->set_peer_idle_timeout(std::chrono::seconds{});
 }
 
 void
@@ -565,6 +580,34 @@ DownloadProtocol::stop_stall_watch() {
   info()->unset_flags(DownloadInfo::flag_stalled);
   info()->set_peer_idle_timeout(std::chrono::seconds{});
   m_stall_watch.reset();
+}
+
+bool
+DownloadProtocol::idle_look_due(idle_tick tick, bool stalled) {
+  return tick.regular || (tick.check && stalled);
+}
+
+std::chrono::seconds
+DownloadProtocol::idle_peer_limit_for(bool stalled, uint32_t connections, uint32_t min_connections) {
+  // Below min the download dials by itself, and a small swarm keeps every peer.
+  if (!idle_peer_rules::enabled() || connections < min_connections)
+    return std::chrono::seconds{};
+
+  return std::chrono::seconds(stalled ? idle_peer_rules::starved_timeout() : idle_peer_rules::timeout());
+}
+
+DownloadProtocol::idle_tick
+DownloadProtocol::idle_tick_for(uint32_t ticks) {
+  if (!idle_peer_rules::enabled())
+    return {};
+
+  return {idle_peer_rules::starved() && ticks % (idle_peer_rules::starved_interval() / idle_peer_rules::tick) == 0,
+          ticks % (idle_peer_rules::pass_interval() / idle_peer_rules::tick) == 0};
+}
+
+bool
+DownloadProtocol::idle_pass_due() {
+  return info()->peer_idle_timeout() != std::chrono::seconds{};
 }
 
 void

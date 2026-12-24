@@ -10,6 +10,7 @@
 #include "download/download_protocol.h"
 #include "protocol/peer_connection_base.h"
 #include "torrent/download_info.h"
+#include "torrent/exceptions.h"
 #include "torrent/download/group_entry.h"
 #include "torrent/ext/limited_vector.h"
 #include "torrent/peer/connection_list.h"
@@ -252,6 +253,37 @@ choke_queue::balance_entry(group_entry* entry) {
   m_slotUnchoke(count);
 }
 
+void
+choke_queue::set_rotate_interval(uint32_t v) {
+  if (v < 30 || v > 3600 || v % 30 != 0)
+    throw input_error("download slot rotation interval: " + std::to_string(v) + " is out of range (30 to 3600, a multiple of 30)");
+
+  s_rotate_interval = v;
+}
+
+void
+choke_queue::set_rotate_divisor(uint32_t v) {
+  if (v == 1 || v > 100)
+    throw input_error("download slot rotation divisor: " + std::to_string(v) + " is out of range (0, or 2 to 100)");
+
+  s_rotate_divisor = v;
+}
+
+void
+choke_queue::reset_rotate() {
+  s_rotate_enabled  = default_rotate_enabled;
+  s_rotate_interval = default_rotate_interval;
+  s_rotate_divisor  = default_rotate_divisor;
+}
+
+uint32_t
+choke_queue::rotate_take(uint32_t max_slots) {
+  if (s_rotate_divisor != 0)
+    return (max_slots + s_rotate_divisor - 1) / s_rotate_divisor;
+
+  return rotate_count(max_slots);
+}
+
 // retrieve_connections() offers a torrent's queue only while it has a free slot, so once its download slots are all
 // held the first peers to unchoke it keep them, however little they send. prepare_weights() has just put the slowest
 // holders last: give the slots of those that held theirs for rotate_grace to the peers that have waited longest.
@@ -261,7 +293,7 @@ choke_queue::rotate_entry(group_entry* entry) {
     return 0;
 
   auto     now         = this_thread::cached_time();
-  auto     max         = std::min<uint32_t>(rotate_count(entry->max_slots()), entry->queued()->size());
+  auto     max         = std::min<uint32_t>(rotate_take(entry->max_slots()), entry->queued()->size());
   uint32_t count       = 0;
   uint64_t fastest_out = 0;
 
@@ -275,7 +307,7 @@ choke_queue::rotate_entry(group_entry* entry) {
     fastest_out = std::max(fastest_out, pcb->peer_chunks()->download_throttle()->rate()->rate());
 
     m_slotConnection(pcb, true);
-    pcb->down_mutable().keep_interest();
+    pcb->keep_down_interest(pcb->down().idle_time() > std::chrono::seconds{});
     count++;
   }
 
@@ -381,7 +413,10 @@ choke_queue::cycle(uint32_t quota) {
   group_stats gs{};
 
   gs = prepare_weights(gs);
-  gs = retrieve_connections(gs, &queued, &unchoked, true);
+  // The download side rotates on its own interval (rotate_due); an upload queue on every cycle.
+  bool rotate = m_heuristics == HEURISTICS_DOWNLOAD_LEECH ? rotate_due(m_cycles++) : true;
+
+  gs = retrieve_connections(gs, &queued, &unchoked, rotate);
 
   quota = std::min(quota, m_maxUnchoked);
   quota = quota - std::min(quota, gs.now_unchoked);

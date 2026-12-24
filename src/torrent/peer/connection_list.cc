@@ -34,11 +34,12 @@ void
 ConnectionList::register_events(download::DownloadContext* context) {
   context->do_cleanup.emplace_back([this] { clear(); });
   context->do_tick.emplace_back([this](uint32_t ticks) {
-      if (!m_download->info()->is_open() || ticks % 4 != 0)
+      if (!m_download->info()->is_open() || (ticks % 4 != 0 && !m_download->idle_pass_due()))
         return;
 
       for (auto itr = begin(); itr != end();) {
-        int flags = (*itr)->m_ptr()->receive_keepalive();
+        auto* peer = (*itr)->m_ptr();
+        int flags = ticks % 4 == 0 ? peer->receive_keepalive() : peer->receive_idle_check();
 
         if (flags != 0) {
           itr = erase(itr, flags);
@@ -149,7 +150,7 @@ ConnectionList::erase(iterator pos, int flags) {
 
 bool
 ConnectionList::redial_wanted(int flags, bool downloading, bool incoming, uint64_t received) {
-  if (!(flags & disconnect_available) || (flags & disconnect_unwanted))
+  if (!(flags & disconnect_available) || (flags & (disconnect_unwanted | disconnect_idle)))
     return false;
 
   return downloading && (!incoming || received != 0);

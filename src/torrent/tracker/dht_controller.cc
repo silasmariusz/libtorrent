@@ -99,6 +99,10 @@ DhtController::start() {
   if (port == 0)
     port = runtime::network_manager()->listen_port_or_throw();
 
+  // The uTP refusal socket holds the listen port's UDP side while the DHT has a port of its own (network_manager.cc).
+  if (port == runtime::network_manager()->listen_port())
+    runtime::network_manager()->utp_refuse_close();
+
   LT_LOG("starting : port:%d", port);
 
   bool started = false;

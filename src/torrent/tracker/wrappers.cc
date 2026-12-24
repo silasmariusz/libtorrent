@@ -194,6 +194,11 @@ TrackerControllerWrapper::send_update_event() {
 }
 
 void
+TrackerControllerWrapper::send_update_if_left_changed() {
+  m_ptr->send_update_if_left_changed();
+}
+
+void
 TrackerControllerWrapper::start_requesting() {
   m_ptr->start_requesting();
 }

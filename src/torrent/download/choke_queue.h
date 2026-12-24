@@ -92,6 +92,36 @@ public:
   // max_alternate()'s rule: 2 of 15, 4 of 25, 5 of 50, 10 of 100.
   static uint32_t     rotate_count(uint32_t slots);
 
+  // Rtorrent 16's settings for the rotation (libtorrent-waiting-download-slots.patch), one set for the whole client,
+  // read on every cycle so a change takes effect at the next one: on or off, how often (a multiple of the 30-second
+  // cycle, 30 to 3600 s) and how many slots a time (one in rotate_divisor(), 2 to 100, or 0 for rotate_count()). A
+  // setter throws input_error out of range.
+  static constexpr bool     default_rotate_enabled  = true;
+  static constexpr uint32_t default_rotate_interval = 30;
+  static constexpr uint32_t default_rotate_divisor  = 0;
+
+  static bool         rotate_enabled()                   { return s_rotate_enabled; }
+  static uint32_t     rotate_interval()                  { return s_rotate_interval; }
+  static uint32_t     rotate_divisor()                   { return s_rotate_divisor; }
+  static void         set_rotate_enabled(bool v)         { s_rotate_enabled = v; }
+  static void         set_rotate_interval(uint32_t v);
+  static void         set_rotate_divisor(uint32_t v);
+  static void         reset_rotate();
+
+  // Whether the rotation runs on this cycle of a download queue (every rotate_interval(), while it is on).
+  static bool         rotate_due(uint32_t cycles)        { return s_rotate_enabled && cycles % (s_rotate_interval / 30) == 0; }
+
+  // How many of a full torrent's slots one rotation takes back: rotate_count() with rotate_divisor() 0, else one in
+  // rotate_divisor(), rounded up.
+  static uint32_t     rotate_take(uint32_t max_slots);
+
+private:
+  static inline bool     s_rotate_enabled{default_rotate_enabled};
+  static inline uint32_t s_rotate_interval{default_rotate_interval};
+  static inline uint32_t s_rotate_divisor{default_rotate_divisor};
+
+public:
+
   // Assume interested state is already updated for the PCB and that
   // this gets called once every time the status changes.
   void                set_queued(PeerConnectionBase* pc, choke_status* base);
@@ -143,6 +173,7 @@ private:
 
   uint32_t            m_currently_queued{0};
   uint32_t            m_currently_unchoked{0};
+  uint32_t            m_cycles{0};
 
   slot_unchoke        m_slotUnchoke;
   slot_can_unchoke    m_slotCanUnchoke;

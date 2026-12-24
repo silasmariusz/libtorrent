@@ -24,7 +24,7 @@ public:
   static constexpr int flag_restart   = (1 << 4);
   static constexpr int flag_unwanted  = (1 << 5);
   static constexpr int flag_preferred = (1 << 6);
-  static constexpr int flag_idle_dropped = (1 << 7);  // Dropped as idle; refused until PeerList::idle_refuse_seconds pass.
+  static constexpr int flag_idle_dropped = (1 << 7);  // Dropped as idle; refused until idle_peer_rules::refuse_time() passes.
 
   static constexpr int mask_ip_table = flag_unwanted | flag_preferred;
 
@@ -69,6 +69,7 @@ public:
 
   bool                supports_dht() const                  { return m_options[7] & 0x01; }
   bool                supports_extensions() const           { return m_options[5] & 0x10; }
+  bool                supports_fast() const                 { return m_options[7] & 0x04; }
 
   //
   // Internal to libTorrent:
@@ -104,7 +105,7 @@ private:
 
   ClientInfo          m_clientInfo;
 
-  char                m_options[8];
+  char                m_options[8]{};
 
   uint32_t            m_failedCounter{0};
   uint32_t            m_transferCounter{0};

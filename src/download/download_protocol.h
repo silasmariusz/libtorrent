@@ -96,14 +96,39 @@ public:
   void                receive_connect_peers();
 
   // A download that is not done and holds ConnectionList::min_size() connections or more no longer dials (see
-  // receive_connect_peers). A connection to a peer that kept it waiting closes itself on the keepalive pass, so the
-  // slot goes to a peer it can dial: after idle_peer_timeout, or idle_peer_timeout_stalled while the download is
-  // stalled. See protocol::StateDown::update_idle_time and PeerList::idle_refuse_seconds.
+  // receive_connect_peers). A connection to a peer that kept it waiting closes itself when it is looked at, so the
+  // slot goes to a peer it can dial: after idle_peer_rules::timeout(), or starved_timeout() while the download is
+  // stalled. It is looked at every pass_interval(), and every starved_interval() while stalled: on the keepalive pass
+  // (every 2 minutes) when the tick is one, else on the idle pass (idle_pass_due). See
+  // protocol::StateDown::update_idle_time and idle_peer_rules::refuse_time(). Upstream's two limits are the settings'
+  // defaults (idle_peer_rules::default_timeout and default_starved_timeout).
   static constexpr std::chrono::seconds idle_peer_timeout         = 5min;
   static constexpr std::chrono::seconds idle_peer_timeout_stalled = 90s;
 
-  void                update_idle_peers();
+  void                update_idle_peers(uint32_t ticks);
   void                stop_stall_watch();
+
+  // Rtorrent 16: a function, not #1041's local lambda in update_idle_peers(), for the tests of the settings. Zero,
+  // which closes nothing, while the rule is off (idle_peer_rules::enabled) or the download holds fewer than
+  // min_connections.
+  static std::chrono::seconds idle_peer_limit_for(bool stalled, uint32_t connections, uint32_t min_connections);
+
+  // Which of the rule's looks a tick is due for: the starvation check (every starved_interval() while starved() is on)
+  // and the regular look (every pass_interval()); nothing while the rule is off.
+  struct idle_tick {
+    bool check{};
+    bool regular{};
+  };
+
+  static idle_tick    idle_tick_for(uint32_t ticks);
+
+  // Whether a tick is due for a look: a regular look, or a starvation check while the download is stalled. On other
+  // ticks the limit is 0, so the keepalive pass moves the clocks and closes nothing.
+  static bool         idle_look_due(idle_tick tick, bool stalled);
+
+  // Whether a tick that is not a keepalive tick runs the idle pass (PeerConnectionBase::receive_idle_check): a look is
+  // due and there is a limit to close at.
+  bool                idle_pass_due();
 
   void                receive_chunk_done(unsigned int index);
   void                receive_initial_hash(data::HashChecker* hash_checker, HashQueue* hash_queue);

@@ -3,6 +3,7 @@
 #include "download/stall_watch.h"
 
 #include "torrent/common.h"
+#include "torrent/peer/peer_list.h"
 
 namespace torrent {
 
@@ -30,7 +31,12 @@ StallWatch::update(uint64_t total) {
   m_last_total  = total;
   m_history.insert(received / 1024);
 
-  if (rate < floor_rate || rate * ratio < average)
+  // Rtorrent 16: the two tests read the settings (idle_peer_rules); at their defaults they are upstream's floor_rate
+  // and ratio.
+  uint64_t floor   = idle_peer_rules::starved_floor();
+  uint64_t percent = idle_peer_rules::starved_ratio();
+
+  if (rate < floor || rate * 100 < average * percent)
     m_starved++;
   else
     m_starved = 0;

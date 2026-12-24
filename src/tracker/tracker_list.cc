@@ -132,7 +132,14 @@ TrackerList::send_event(tracker::Tracker& tracker, tracker::TrackerState::event_
   params.completed_adjusted = m_info->completed_adjusted();
   params.download_left      = m_info->slot_left()();
 
+  m_left_told = params.download_left;
+
   tracker_thread::manager()->send_event(tracker, params, event);
+}
+
+uint64_t
+TrackerList::left_now() const {
+  return m_info->slot_left()();
 }
 
 void

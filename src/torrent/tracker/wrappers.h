@@ -84,6 +84,7 @@ protected:
   void                send_stop_event();
   void                send_completed_event();
   void                send_update_event();
+  void                send_update_if_left_changed();
 
   void                start_requesting();
   void                stop_requesting();
