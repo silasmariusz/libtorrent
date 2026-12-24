@@ -1,10 +1,8 @@
 #ifndef LIBTORRENT_DOWNLOAD_PEER_EXCHANGE_H
 #define LIBTORRENT_DOWNLOAD_PEER_EXCHANGE_H
 
-#include <vector>
-
-#include "net/address_list.h"
 #include "net/data_buffer.h"
+#include "protocol/extensions.h"
 
 namespace torrent {
 
@@ -18,7 +16,7 @@ struct DownloadContext;
 
 class PeerExchange {
 public:
-  using pex_list = std::vector<SocketAddressCompact>;
+  using pex_list = ProtocolExtension::PEXList;
 
   PeerExchange(DownloadContext* context, DownloadInfo* info, ConnectionList* connection_list, PeerList* peer_list);
   ~PeerExchange();

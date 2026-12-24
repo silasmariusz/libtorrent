@@ -25,7 +25,16 @@ public:
     SKIP_EXTENSION,
   };
 
-  using PEXList = std::vector<SocketAddressCompact>;
+  // The flags of "added.f" in ut_pex.
+  static constexpr uint8_t pex_flag_seed = 0x02;
+  static constexpr uint8_t pex_flag_utp  = 0x04;
+
+  struct PEXPeer {
+    SocketAddressCompact address;
+    uint8_t              flags{};
+  };
+
+  using PEXList = std::vector<PEXPeer>;
 
   static constexpr int    flag_default           = 1<<0;
   static constexpr int    flag_initial_handshake = 1<<1;
