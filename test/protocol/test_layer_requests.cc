@@ -165,6 +165,32 @@ test_layer_requests::test_invalid_hashes() {
   requests.received(*request, seed.hashes(*request));
 }
 
+// The root of a made up torrent can have more hashes below it than the file has chunks.
+void
+test_layer_requests::test_invalid_padding() {
+  // The extra hashes are in the last run, or in its proof.
+  for (const auto& [size_chunks, size_hashes] : std::vector<std::pair<uint32_t, uint32_t>>{{3, 4}, {1025, 1026}, {1536, 2048}}) {
+    test_file   file(size_hashes);
+    PieceLayers seed(chunk_size);
+    PieceLayers leech(chunk_size);
+
+    file.insert(seed, 0);
+    leech.insert(file.root, 0, uint64_t{size_chunks} * chunk_size);
+    CPPUNIT_ASSERT(seed.set_layer(0, file.layer));
+
+    LayerRequests requests(&leech, [](const auto&) { CPPUNIT_FAIL("the layer is not valid"); });
+
+    auto request = requests.next(all_chunks(size_chunks));
+
+    for (; request->index + request->length < size_chunks; request = requests.next(all_chunks(size_chunks)))
+      requests.received(*request, seed.hashes(*request));
+
+    CPPUNIT_ASSERT_THROW(requests.received(*request, seed.hashes(*request)), torrent::communication_error);
+    CPPUNIT_ASSERT(requests.next(all_chunks(size_chunks)) == request);
+    CPPUNIT_ASSERT(!leech.is_complete());
+  }
+}
+
 void
 test_layer_requests::test_peer_chunks() {
   test_file   file(1300);

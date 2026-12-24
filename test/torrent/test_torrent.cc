@@ -1363,6 +1363,9 @@ void
 test_torrent::test_v2_download_invalid() {
   using torrent::Object;
 
+  auto file_c = [](Object& object) -> Object& {
+      return object.get_key("info").get_key("file tree").get_key("b").get_key("c").get_key("");
+    };
   auto file_d = [](Object& object) -> Object& {
       return object.get_key("info").get_key("file tree").get_key("b").get_key("d").get_key("");
     };
@@ -1380,6 +1383,12 @@ test_torrent::test_v2_download_invalid() {
     [&](Object& object) { file_d(object).get_key("length") = int64_t{32768} << 21; object.erase_key("piece layers"); },
     [&](Object& object) { file_d(object).get_key("pieces root") = std::string(20, '\x01'); },
     [&](Object& object) { file_d(object).insert_key("attr", std::string("p")); },
+    [&](Object& object) {
+      // The same root for files of two and three chunks.
+      file_c(object).get_key("length")      = int64_t{40000};
+      file_c(object).get_key("pieces root") = file_d(object).get_key("pieces root");
+      object.erase_key("piece layers");
+    },
     [](Object& object) { object.get_key("piece layers").as_map().begin()->second.as_string().back() ^= 1; },
   };
 
@@ -1700,6 +1709,7 @@ test_torrent::test_hybrid_download_different_files() {
     [&](Object& object) { object.get_key("info").get_key("file tree").insert_key("e", object.get_key("info").get_key("file tree").get_key("a")); },
     [&](Object& object) { file_c(object).get_key("length") = int64_t{20001}; },
     [&](Object& object) { file_c(object).get_key("pieces root") = std::string(20, '\x01'); },
+    [&](Object& object) { file_c(object).get_key("pieces root") = object.get_key("info").get_key("file tree").get_key("b").get_key("d").get_key("").get_key("pieces root"); },
     [](Object& object) { object.get_key("info").get_key("files").as_list().begin()->get_key("length") = int64_t{32}; },
     [](Object& object) { object.get_key("piece layers").as_map().begin()->second.as_string().back() ^= 1; },
   };
