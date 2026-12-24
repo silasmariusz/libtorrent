@@ -4788,14 +4788,6 @@ int utp_process_udp_received(utp_context *ctx, const byte *buffer, size_t len, c
 		ctx->log(UTP_LOG_DEBUG, NULL, "Incoming connection from %s", addrfmt(addr, addrbuf));
 		#endif
 
-		if (ctx->utp_sockets.size() > 3000) {
-
-			#if UTP_DEBUG_LOGGING
-			ctx->log(UTP_LOG_DEBUG, NULL, "rejected incoming connection, too many uTP sockets %tu", std::size(ctx->utp_sockets));
-			#endif
-
-			return 1;
-		}
 		// true means yes, block connection.  false means no, don't block.
 		if (utp_call_on_firewall(ctx, to, tolen)) {
 
