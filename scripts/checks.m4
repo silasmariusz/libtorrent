@@ -233,6 +233,17 @@ AC_DEFUN([TORRENT_WITH_LUA], [
 ])
 
 
+AC_DEFUN([TORRENT_ENABLE_UTP], [
+  AC_ARG_ENABLE(utp,
+    AS_HELP_STRING([--enable-utp],[include uTP (BEP 29), BitTorrent over UDP [[default=no]]]),
+    [
+      if test "$enableval" = "yes"; then
+        AC_DEFINE(USE_UTP, 1, Build with uTP support.)
+      fi
+    ]
+  )
+])
+
 AC_DEFUN([TORRENT_WITH_INOTIFY], [
   AC_LANG_PUSH(C++)
 
