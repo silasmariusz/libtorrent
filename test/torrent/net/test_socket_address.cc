@@ -119,6 +119,17 @@ test_socket_address::test_sa_is_loopback() {
 }
 
 void
+test_socket_address::test_sa_is_private() {
+  for (auto* address : {"10.0.0.1", "10.255.255.254", "172.16.0.1", "172.31.255.254", "192.168.0.1", "100.64.0.1",
+                        "100.127.255.254", "::ffff:192.168.0.1", "fc00::1", "fdff::1"})
+    CPPUNIT_ASSERT_MESSAGE(address, torrent::sa_is_private(wrap_ai_get_first_sa(address).get()));
+
+  for (auto* address : {"9.255.255.255", "11.0.0.0", "172.15.255.255", "172.32.0.0", "192.167.255.255", "192.169.0.0",
+                        "100.63.255.255", "100.128.0.0", "::ffff:1.2.3.4", "fe80::1", "2001:4860:4860::8888"})
+    CPPUNIT_ASSERT_MESSAGE(address, !torrent::sa_is_private(wrap_ai_get_first_sa(address).get()));
+}
+
+void
 test_socket_address::test_make() {
   torrent::sa_unique_ptr sa_unspec = torrent::sa_make_unspec();
   CPPUNIT_ASSERT(sa_unspec != nullptr);
