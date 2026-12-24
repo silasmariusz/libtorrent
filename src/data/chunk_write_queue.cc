@@ -15,7 +15,43 @@
 #include "torrent/data/file.h"
 #include "torrent/system/callbacks.h"
 
+#ifdef __linux__
+#include <linux/magic.h>
+#include <sys/vfs.h>
+#endif
+
 namespace torrent {
+
+namespace {
+
+// Chunks are read through a map, so a write must change the very pages the map shows.
+//
+// OpenZFS keeps a second copy of mapped pages, and before its commit f87f235903 a write could leave
+// wrong bytes in a page that another thread was reading in. Network file systems may write past the
+// page cache.
+bool
+writes_through_page_cache([[maybe_unused]] int fd) {
+#ifdef __linux__
+  struct statfs stat{};
+
+  if (::fstatfs(fd, &stat) == -1)
+    return false;
+
+  switch (static_cast<uint32_t>(stat.f_type)) {
+  case BTRFS_SUPER_MAGIC:
+  case EXT4_SUPER_MAGIC:
+  case F2FS_SUPER_MAGIC:
+  case OVERLAYFS_SUPER_MAGIC:
+  case TMPFS_MAGIC:
+  case XFS_SUPER_MAGIC:
+    return true;
+  }
+#endif
+
+  return false;
+}
+
+} // namespace
 
 // A descriptor of our own, as the file manager may close the file at any time.
 struct ChunkWriteQueue::OpenFile {
@@ -192,6 +228,9 @@ ChunkWriteQueue::open_file(File* file) {
     return nullptr;
 
   if (!file->prepare(false, MemoryChunk::prot_read | MemoryChunk::prot_write, 0))
+    return nullptr;
+
+  if (!writes_through_page_cache(file->file_descriptor()))
     return nullptr;
 
   int fd = ::fcntl(file->file_descriptor(), F_DUPFD_CLOEXEC, 0);

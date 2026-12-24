@@ -20,6 +20,7 @@ class test_chunk_write_queue : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_full_queue_resumes_readers);
   CPPUNIT_TEST(test_remove_drops_blocks);
   CPPUNIT_TEST(test_write_error_is_reported);
+  CPPUNIT_TEST(test_other_file_system_is_refused);
 
   CPPUNIT_TEST_SUITE_END();
 
@@ -32,6 +33,7 @@ public:
   void test_full_queue_resumes_readers();
   void test_remove_drops_blocks();
   void test_write_error_is_reported();
+  void test_other_file_system_is_refused();
 
 private:
   torrent::Chunk*     create_chunk();

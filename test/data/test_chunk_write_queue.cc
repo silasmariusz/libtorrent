@@ -6,10 +6,14 @@
 #include <cstring>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
 
 #include "test/helpers/test_utils.h"
+
+// The queue takes no blocks on other systems.
+#ifdef __linux__
 
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(test_chunk_write_queue, "data");
 
@@ -32,10 +36,9 @@ public:
       return;
     }
 
-    char path[] = "/tmp/libtorrent_test_XXXXXX";
-    int  fd     = ::mkstemp(path);
+    int fd = ::memfd_create("libtorrent_test", MFD_CLOEXEC);
 
-    CPPUNIT_ASSERT(fd != -1 && ::unlink(path) == 0 && ::ftruncate(fd, file_length) == 0);
+    CPPUNIT_ASSERT(fd != -1 && ::ftruncate(fd, file_length) == 0);
 
     set_file_descriptor(fd);
     set_protection(prot_rw);
@@ -233,7 +236,8 @@ test_chunk_write_queue::test_remove_drops_blocks() {
 void
 test_chunk_write_queue::test_write_error_is_reported() {
   // Writing to a descriptor that is only open for reading fails.
-  int fd = ::open("/dev/null", O_RDONLY);
+  std::string path = "/proc/self/fd/" + std::to_string(m_files.front()->file_descriptor());
+  int         fd   = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
 
   CPPUNIT_ASSERT(fd != -1 && ::dup2(fd, m_files.front()->file_descriptor()) != -1);
   ::close(fd);
@@ -247,3 +251,21 @@ test_chunk_write_queue::test_write_error_is_reported() {
   CPPUNIT_ASSERT(m_errors.front() == "Could not write a block: " + std::string(std::strerror(EBADF)));
   CPPUNIT_ASSERT(m_handle.object()->writable() == 1);
 }
+
+void
+test_chunk_write_queue::test_other_file_system_is_refused() {
+  int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+  CPPUNIT_ASSERT(fd != -1 && ::dup2(fd, m_files.back()->file_descriptor()) != -1);
+  ::close(fd);
+
+  // The block is in both files, and only the second one is refused.
+  auto data = std::make_unique<char[]>(block_length);
+
+  CPPUNIT_ASSERT(!m_write_queue->push(m_chunk_list.get(), m_handle, file_length - padding, data, block_length));
+  CPPUNIT_ASSERT(data != nullptr);
+  CPPUNIT_ASSERT(m_write_queue->bytes() == 0);
+  CPPUNIT_ASSERT(m_handle.object()->writable() == 1);
+}
+
+#endif // __linux__

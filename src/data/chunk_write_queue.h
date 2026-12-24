@@ -26,6 +26,8 @@ class File;
 // Changing a mapped page that is being written to the disk waits for that write on devices that need
 // stable pages, and the main thread must not wait for the disk.
 //
+// Only takes blocks for the file systems of Linux that keep one copy of a page for writes and maps.
+//
 // The chunk of a waiting block stays mapped and writable until the block is written. All the public
 // member functions but wait_until_written() are called from the main thread.
 
