@@ -184,7 +184,7 @@ private:
   uint64_t            m_completed_baseline{};
   uint32_t            m_size_pex{};
   uint32_t            m_size_handshakes{};
-  uint32_t            m_max_size_pex{8};
+  uint32_t            m_max_size_pex{200};
   size_t              m_metadata_size{};
 
   uint32_t            m_creation_date{};
