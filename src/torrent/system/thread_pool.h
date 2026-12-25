@@ -88,7 +88,8 @@ private:
   ThreadPool*         m_pool{};
   ThreadPoolThread*   m_thread{};
 
-  // Guarded by the mutex of the thread.
+  // Guarded by the mutex of the thread. Only the owner of the pool sets m_is_removed, so it may read
+  // it without the mutex.
   bool                m_is_woken{};
   bool                m_is_removed{};
 

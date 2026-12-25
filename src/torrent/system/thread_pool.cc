@@ -77,7 +77,8 @@ ThreadPoolThread::wake_event(ThreadPool::event_ptr event, bool is_removed) {
     if (event->m_is_removed)
       return;
 
-    event->m_is_removed = is_removed;
+    if (is_removed)
+      event->m_is_removed = true;
 
     if (event->m_is_woken)
       return;
