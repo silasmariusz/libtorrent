@@ -104,6 +104,10 @@ libtorrent_other_la_SOURCES = \
 	net/event_fd.h \
 	net/listen.cc \
 	net/listen.h \
+	net/local_discovery.cc \
+	net/local_discovery.h \
+	net/local_discovery_message.cc \
+	net/local_discovery_message.h \
 	net/protocol_buffer.h \
 	net/socket_datagram.cc \
 	net/socket_datagram.h \

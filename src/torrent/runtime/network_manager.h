@@ -15,6 +15,10 @@ class Proxy;
 
 } // namespace torrent
 
+namespace torrent::net {
+class LocalDiscovery;
+}
+
 namespace torrent::runtime {
 
 NetworkManager* network_manager() LIBTORRENT_EXPORT;
@@ -56,6 +60,14 @@ public:
   void                dht_add_bootstrap_node(std::string host, int port);
   void                dht_add_peer_node(const sockaddr* sa, int port);
 
+  // Local peer discovery (BEP 14), off unless the client turns it on. While it is on, the local network gets to know the
+  // info hashes of the public torrents that run. Main thread only.
+  bool                is_local_discovery() const;
+  void                set_local_discovery(bool state);
+
+  // Counters since the start, for the client's status commands.
+  std::vector<std::pair<const char*, uint64_t>> local_discovery_statistics() const;
+
 protected:
   friend class torrent::Manager;
   friend class NetworkConfig;
@@ -76,6 +88,8 @@ private:
   void                listen_restart_unsafe();
 
   mutable std::mutex      m_mutex;
+
+  std::unique_ptr<net::LocalDiscovery> m_local_discovery;
 
   std::unique_ptr<Listen> m_listen_inet;
   std::unique_ptr<Listen> m_listen_inet6;

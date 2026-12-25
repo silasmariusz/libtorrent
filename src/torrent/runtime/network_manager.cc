@@ -12,6 +12,7 @@
 #include "torrent/system/thread.h"
 #include "torrent/tracker/dht_controller.h"
 #include "torrent/utils/log.h"
+#include "net/local_discovery.h"
 
 // TODO: Add runtime category and add it to important/complete log outputs.
 
@@ -52,9 +53,69 @@ NetworkManager::is_dht_active_and_receiving_requests() const {
   return m_dht_controller->is_active() && m_dht_controller->is_receiving_requests();
 }
 
+bool
+NetworkManager::is_local_discovery() const {
+  return m_local_discovery != nullptr && m_local_discovery->is_enabled();
+}
+
+void
+NetworkManager::set_local_discovery(bool state) {
+  assert(std::this_thread::get_id() == main_thread::thread_id());
+
+  if (!state) {
+    if (m_local_discovery != nullptr)
+      m_local_discovery->disable();
+
+    return;
+  }
+
+  if (m_local_discovery == nullptr) {
+    m_local_discovery = std::make_unique<net::LocalDiscovery>();
+
+    m_local_discovery->slot_settings() = [this]() {
+        auto nw_config = network_config();
+
+        net::LocalDiscovery::settings settings;
+
+        // A proxy blocks UDP: nothing may go around it.
+        settings.active         = is_network_initialized() && !nw_config->is_block_udp();
+        settings.block_outgoing = nw_config->is_block_outgoing();
+        settings.port           = is_listening() ? listen_port() : 0;
+
+        auto config_guard = nw_config->lock_guard();
+
+        std::tie(settings.inet_address, settings.inet_device_name, settings.inet6_address, settings.inet6_device_name, std::ignore) =
+          nw_config->listen_addresses_unsafe();
+
+        return settings;
+      };
+  }
+
+  m_local_discovery->enable();
+}
+
+std::vector<std::pair<const char*, uint64_t>>
+NetworkManager::local_discovery_statistics() const {
+  const auto stats = m_local_discovery != nullptr ? m_local_discovery->stats() : net::LocalDiscovery::statistics();
+
+  return {
+    { "sent_packets",      stats.sent_packets },
+    { "sent_torrents",     stats.sent_torrents },
+    { "send_failed",       stats.send_failed },
+    { "received_packets",  stats.received_packets },
+    { "received_own",      stats.received_own },
+    { "dropped_malformed", stats.dropped_malformed },
+    { "dropped_foreign",   stats.dropped_foreign },
+    { "dropped_too_many",  stats.dropped_too_many },
+    { "peers",             stats.peers },
+  };
+}
+
 // Cleanup should get called twice; when shutdown is initiated and on libtorrent cleanup.
 void
 NetworkManager::cleanup() {
+  set_local_discovery(false);
+
   auto guard = lock_guard();
 
   m_dht_controller->stop();
