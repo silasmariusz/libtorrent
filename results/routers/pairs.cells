@@ -1,0 +1,14 @@
+# one public peer, and two behind routers: one has the data, the other wants it
+restricted, TCP only: --public rtorrent:tcp:base --home restricted=rtorrent:tcp:base --home restricted=rtorrent:tcp:base --until-pair
+restricted, uTP: --public rtorrent:both:base --home restricted=rtorrent:both:base --home restricted=rtorrent:both:base --until-pair
+restricted, uTP and hole punching: --public rtorrent:both:punch --home restricted=rtorrent:both:punch --home restricted=rtorrent:both:punch --until-pair
+restricted, qBittorrent: --public qbittorrent --home restricted=qbittorrent --home restricted=qbittorrent --until-pair
+reject, uTP: --public rtorrent:both:base --home reject=rtorrent:both:base --home reject=rtorrent:both:base --until-pair
+reject, uTP and hole punching: --public rtorrent:both:punch --home reject=rtorrent:both:punch --home reject=rtorrent:both:punch --until-pair
+one symmetric, uTP and hole punching: --public rtorrent:both:punch --home restricted=rtorrent:both:punch --home symmetric=rtorrent:both:punch --until-pair
+both symmetric, uTP and hole punching: --public rtorrent:both:punch --home symmetric=rtorrent:both:punch --home symmetric=rtorrent:both:punch --until-pair
+relay qBittorrent, hole punching: --public qbittorrent --home restricted=rtorrent:both:punch --home restricted=rtorrent:both:punch --until-pair
+relay qBittorrent over uTP only, hole punching: --public qbittorrent:utp --home restricted=rtorrent:both:punch --home restricted=rtorrent:both:punch --until-pair
+one end qBittorrent, hole punching: --public rtorrent:both:punch --home restricted=rtorrent:both:punch --home restricted=qbittorrent --until-pair
+# two rtorrents behind routers, met through a qBittorrent peer, without hole punching
+relay qBittorrent, uTP: --public qbittorrent --home restricted=rtorrent:both:base --home restricted=rtorrent:both:base --until-pair

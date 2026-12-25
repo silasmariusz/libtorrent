@@ -1,0 +1,3 @@
+# the Beta's own engine, 0.16.31 with every patch of patches/beta
+Beta, both rtorrent: --public rtorrent:both:beta --home restricted=rtorrent:both:beta --home restricted=rtorrent:both:beta --until-pair
+Beta among qBittorrent: --public qbittorrent --home restricted=qbittorrent --home restricted=rtorrent:both:beta --until-pair

@@ -48,6 +48,7 @@ func tracker(args []string) {
 	interval := fs.Int("interval", 30, "announce interval (s)")
 	logf := fs.String("log", "", "announce log (one line per announce)")
 	swarmOn := fs.Bool("swarm", false, "a leecher also gets the other leechers: each takes a big piece's blocks from several peers, so the seeder is asked for parts of pieces, as in a real swarm")
+	everybody := fs.Bool("everybody", false, "every peer gets all the others, a seeder too, as from a public tracker")
 	portip := fs.String("portip", "", "port=ip,...: a peer announcing this port is listed at this address (a seeder bound to an address of its own announces from the unit's main one)")
 	fs.Parse(args)
 	byPort := map[int]net.IP{}
@@ -103,8 +104,8 @@ func tracker(args []string) {
 			} else {
 				incomplete++
 			}
-			// a leecher gets the seeders (with -swarm the other leechers too); a seeder gets nobody
-			if left > 0 && (p.seed || *swarmOn) && k != key && p.ip != nil {
+			// a leecher gets the seeders (with -swarm the other leechers too); a seeder gets nobody, except with -everybody
+			if (*everybody || left > 0 && (p.seed || *swarmOn)) && k != key && p.ip != nil {
 				out = append(out, p)
 			}
 		}

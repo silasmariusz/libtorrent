@@ -3,7 +3,8 @@
 Measures BitTorrent clients over uTP and TCP on one machine: rtorrent, qBittorrent, Transmission and Deluge, first
 as one seeder and one downloader over a path with a chosen rate, delay and loss, then alone among 100 or 1,000
 generated peers with 10, 100 or 1,000 torrents. The results and what they decide are in
-[results](../results).
+[results](../results). `nat.py` measures something else on the same rig: which peers
+behind home routers reach each other ([below](#peers-behind-routers)).
 
 ## Run it
 
@@ -66,9 +67,58 @@ flowchart LR
 | `lan.py` | The same question on real cables: what the seeding does to the local network ([below](#the-local-network)) |
 | `compare.py` | The tables of the `path` runs: medians per client, transport and line |
 | `tcp_signals.py` | What one TCP connection tells a program about its path, and what a change from CUBIC to BBR does to it |
+| `nat.py` | Peers behind routers: one run, all cells in rounds, and their table |
 | `clients.py`, `deluge_rpc.py` | Starts a client, gives it torrents, reads its progress |
 | `swarm/swarm.cc` | Up to thousands of peers and their tracker in one process, over TCP and uTP |
 | `../duel` | The path with delay, loss and a router's queue, and the tracker of `path` |
+
+## Peers behind routers
+
+`run nat` builds a small internet in the container: one switch, a tracker, public peers with an address of their own, and
+home peers, each in a private network behind its own router. A router is a namespace with connection tracking and
+address translation, as in a home router's Linux. No router forwards a port, so nobody can dial a home peer directly.
+
+```sh
+export RIG=nat-bench RIG_WORK=disk UTP_BENCH_DIR=/var/tmp/.nat-bench
+bench/rig.sh HOST setup base=/path/to/rtorrent punch=/path/to/another
+bench/rig.sh HOST run nat run --public rtorrent:both:punch \
+  --home restricted=rtorrent:both:punch --home restricted=rtorrent:both:punch --until-pair
+bench/rig.sh HOST run nat matrix /b/results/pairs.cells /b/results/pairs.jsonl --rounds 5 --side-by-side 8
+bench/rig.sh HOST run nat table /b/results/pairs.jsonl
+```
+
+```mermaid
+flowchart LR
+  subgraph home1["Home 1"]
+    a["Peer 192.168.1.2"] --- la["Line: 100 Mbit/s,<br/>5 to 60 ms one way"] --- ra["Router"]
+  end
+  subgraph wan["Switch 198.51.100.0/24"]
+    tracker["Tracker"]
+    relay["Public peer"]
+  end
+  subgraph home2["Home 2"]
+    rb["Router"] --- lb["Line"] --- b["Peer 192.168.1.2"]
+  end
+  ra <--> relay <--> rb
+  ra <-.->|"the connection<br/>that is counted"| rb
+  a -.->|announce| tracker
+  b -.->|announce| tracker
+```
+
+| Router | Packets nobody inside has asked for | Port it uses outside |
+|---|---|---|
+| `restricted` | dropped | the peer's own (Linux MASQUERADE) |
+| `reject` | answered with "port closed" | the peer's own |
+| `symmetric` | dropped | a new random one for every address |
+
+A cells file has one line a cell, `NAME: OPTIONS OF run`. The number of the round is also the seed of the random delays
+and starting moments, so every cell of a round gets the same ones. `matrix` skips what its results file already has.
+
+- **Pairs connected** counts pairs of home peers that had a connection at any second of the run, as the clients list
+  them. For qBittorrent only peers with a client name count, because it also lists those it is still dialling.
+- **Received** is what each downloading peer has at the end. With 8 swarms side by side the machine's processor is shared,
+  so every peer's upload is held at 1 MiB/s (`--up`), far below what the machine can do.
+- The peers know each other from the tracker, which names every peer all that came before it, and from PEX.
 
 ## What a number means
 

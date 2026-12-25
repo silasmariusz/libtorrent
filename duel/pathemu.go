@@ -116,22 +116,23 @@ func (st *dirStats) owner(ip []byte, nas net.IP, offset int) *ownerStats {
 const jitterSlot = 20 * time.Millisecond
 
 func tunOpen(name string) (*os.File, error) {
-	f, err := os.OpenFile("/dev/net/tun", os.O_RDWR, 0)
+	// not os.OpenFile: Go would watch the descriptor before it belongs to an interface, and may then refuse to read it
+	fd, err := syscall.Open("/dev/net/tun", syscall.O_RDWR|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, err
 	}
 	var req [40]byte // struct ifreq: name[16], flags short
 	copy(req[:15], name)
 	*(*uint16)(unsafe.Pointer(&req[16])) = 0x0001 | 0x1000 | 0x4000 // IFF_TUN | IFF_NO_PI | IFF_VNET_HDR
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0x400454ca /* TUNSETIFF */, uintptr(unsafe.Pointer(&req[0]))); e != 0 {
-		f.Close()
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), 0x400454ca /* TUNSETIFF */, uintptr(unsafe.Pointer(&req[0]))); e != 0 {
+		syscall.Close(fd)
 		return nil, fmt.Errorf("TUNSETIFF %s: %v", name, e)
 	}
-	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), 0x400454d0 /* TUNSETOFFLOAD */, 1 /* TUN_F_CSUM */); e != 0 {
-		f.Close()
+	if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), 0x400454d0 /* TUNSETOFFLOAD */, 1 /* TUN_F_CSUM */); e != 0 {
+		syscall.Close(fd)
 		return nil, fmt.Errorf("TUNSETOFFLOAD %s: %v", name, e)
 	}
-	return f, nil
+	return os.NewFile(uintptr(fd), name), nil
 }
 
 // lateWriter delivers a share of the packets lateBy after their turn, behind packets that were sent after them.

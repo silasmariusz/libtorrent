@@ -21,12 +21,14 @@ are those of the emulated line.
 | `clients/matrix-fast.jsonl` | Four cells of the same with peers that give or take 4000 MiB/s together instead of 1000 |
 | `clients/matrix-line.jsonl` | 100 peers and 100 torrents over a line of 1000 Mbit/s and 40 ms |
 | `clients/final.jsonl` | The finished engine in four cells of the matrix, and in turn with the engine of the matrix, 32 runs |
+| `clients/upstream-matrix.jsonl`, `upstream-fast.jsonl`, `upstream-grid.jsonl` | The code of the pull request itself on 0.16.32, and 0.16.32 without it: the rtorrent rows of its tables |
 | `clients/utponly.jsonl` | 100 torrents from 100 peers without TCP, for an rtorrent without uTP |
 | `clients/nolimit.jsonl` | One seeder and one downloader without a limit, five builds, five runs each |
 | `clients/restart.jsonl` | The same pair with and without the UDP sockets kept open when the listen port is restarted, five runs each |
 | `clients/grid.jsonl` | One seeder, one downloader and a line of 200 Mbit/s: 20, 100 and 200 ms, with and without loss; made with `grid.py` |
 | `clients/cpu.jsonl` | The CPU time of the receiver, with and without the write threads of our package |
 | `home-line/home11.jsonl`, `home12.jsonl` | A home uplink with 1 to 200 peers: ping, a call, another device's upload and download; made with `home.py` |
+| `home-line/upstream-home.jsonl` | The home uplink with 10 and 200 peers, with the code of the pull request |
 | `home-line/safe.jsonl`, `safe2.jsonl` | The same lines in the mode `safe`; `safe2` is the final engine |
 | `home-line/sweep.jsonl` | The same lines with other queue targets, the choice of the 25 ms |
 | `home-line/tick.jsonl` | The same lines under an upload limit, with the rate limit's turn at 100, 20 and 10 ms |
@@ -39,6 +41,7 @@ are those of the emulated line.
 | `seed-speed/rare.jsonl` | Rare loss, 0.001 % and 0.01 %, before the changes for it |
 | `seed-speed/pairs.jsonl`, `pairs2.jsonl` | rtorrent, qBittorrent and Transmission with each other; `pairs2` is the final engine |
 | `seed-speed/far.jsonl` | The same pairs at 50, 100 and 200 ms |
+| `routers/*.jsonl`, `*.cells` | Peers behind home routers, with and without hole punching (BEP 55), and among qBittorrent peers; made with `nat.py`. The `.cells` files hold the peers of each cell |
 | `first-engine/` | Runs with earlier states of the code: `results-order.jsonl` is packets out of order before and after, `results-closed.jsonl` a client whose port is closed, `results-bbr.jsonl` TCP with BBR and CUBIC, `hunt*.log` connections that stood still, `patches.log` each libutp change by itself, `plain.log` one datagram per system call |
 
 The bench once went on counting bytes after it had stopped the clock. The rows of `clients/matrix.jsonl` that this touched were counted again from
@@ -52,10 +55,13 @@ their own samples. The other files were not affected.
 | `rt-guard` | `rt-final2` with one SIGBUS handler for all peers that are ready |
 | `rt-keep` | `rt-guard` that also keeps its UDP sockets open when the listen port is restarted |
 | `rt-final3` | `rt-keep` that also forgets which networks reached us over TCP when the mode changes: the finished code |
-| `rt-without` | The same without uTP |
+| `rt-upstream` | The two branches of the pull request on 0.16.32, nothing else |
+| `rt-base32` | 0.16.32 as released |
+| `rt-without` | `rt-final2` without uTP |
 | `rt-safe` | 0.16.31 with uTP only |
 | `rt-full`, `rt-order`, `rt-seg`, `rt-final` | Earlier states of the same code |
 | `rt-win*`, `rt-target`, `rt-tick*`, `rt-throttle` | Builds that read the value under test from the environment |
+| `base`, `punch`, `beta` | In `routers/`: master after 0.16.31 with uTP; that with hole punching; 0.16.31 with both and our package's patches |
 | `rt-nothreads` | `rt-final2` without its write threads |
 
 `both` and `utp` stand for the mode `full`, `safe` for `safe` and `tcp` for uTP switched off.

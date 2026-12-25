@@ -1,0 +1,3 @@
+# the user's rtorrent behind a router, everybody else is qBittorrent
+rtorrent among qBittorrent, uTP: --public qbittorrent --home restricted=qbittorrent --home restricted=rtorrent:both:base --until-pair
+rtorrent among qBittorrent, hole punching: --public qbittorrent --home restricted=qbittorrent --home restricted=rtorrent:both:punch --until-pair
