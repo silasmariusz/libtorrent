@@ -17,6 +17,7 @@
 #include "protocol/peer_connection_leech.h"
 #include "protocol/protocol_base.h"
 #include "test/helpers/network.h"
+#include "torrent/data/block_list.h"
 #include "torrent/download/choke_group.h"
 #include "torrent/download/choke_queue.h"
 #include "torrent/exceptions.h"
@@ -344,7 +345,7 @@ test_fast_extension::test_rejected_request_frees_block() {
   CPPUNIT_ASSERT_EQUAL(size_t{2}, requested.size());
   CPPUNIT_ASSERT_EQUAL(size_t{2}, connection.request_list()->queued_size());
 
-  auto& blocks = **rig.download.delegator()->transfer_list()->find(0);
+  torrent::BlockList& blocks = **rig.download.delegator()->transfer_list()->find(0);
   CPPUNIT_ASSERT(!blocks[0].is_stalled() && !blocks[1].is_stalled());
 
   rig.peer_sends(bytes("\0\0\0\x0d\x10" "\0\0\0\0" "\0\0\0\0" "\0\0\x40\0"));
