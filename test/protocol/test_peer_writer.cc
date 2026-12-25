@@ -3,11 +3,14 @@
 #include "test_peer_writer.h"
 
 #include <array>
+#include <chrono>
 #include <csignal>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include "data/chunk.h"
 #include "test/helpers/test_utils.h"
 #include "torrent/exceptions.h"
 #include "torrent/runtime/socket_manager.h"
@@ -72,6 +75,19 @@ create_blocks(uint32_t first, uint32_t last) {
   }
 
   return input;
+}
+
+// Nothing is read before the task is added to a pool.
+std::shared_ptr<torrent::ChunkReadTask>
+create_read() {
+  auto mapped = static_cast<char*>(::mmap(nullptr, 1, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0));
+
+  CPPUNIT_ASSERT(mapped != MAP_FAILED);
+
+  torrent::Chunk chunk;
+  chunk.push_back(torrent::ChunkPart::MAPPED_MMAP, torrent::MemoryChunk(mapped, mapped, mapped + 1, torrent::MemoryChunk::prot_read));
+
+  return std::make_shared<torrent::ChunkReadTask>(&chunk, 0, 1, [] {});
 }
 
 } // namespace
@@ -412,6 +428,126 @@ TestPeerWriter::test_encrypted() {
   CPPUNIT_ASSERT(connection->received == expected);
   CPPUNIT_ASSERT(poll_until_true([&] { return connection->returned.size() == 4 * 64; }));
   CPPUNIT_ASSERT_EQUAL(uint64_t{4 * 64 * block_size}, connection->sent_block_bytes);
+}
+
+void
+TestPeerWriter::test_waits_for_read() {
+  torrent::system::ThreadPool read_pool("test-read", 1);
+
+  auto connection = connect();
+  auto input      = create_blocks(0, 4);
+  auto read       = create_read();
+
+  std::next(input.blocks.begin(), 1)->read = read;
+  std::next(input.blocks.begin(), 2)->read = read;
+
+  connection->add(std::move(input));
+
+  auto expected = sent_block(0);
+
+  CPPUNIT_ASSERT(receive(*connection, expected.size()));
+
+  // The messages don't wait.
+  connection->add(create_messages("message"));
+  expected += "message";
+
+  CPPUNIT_ASSERT(receive(*connection, expected.size()));
+
+  usleep(20 * 1000);
+  connection->read_all();
+  CPPUNIT_ASSERT(connection->received == expected);
+
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+  expected += sent_block(1) + sent_block(2) + sent_block(3);
+
+  // The main thread has no part in this.
+  CPPUNIT_ASSERT(wait_for_true([&] { connection->read_all(); return connection->received.size() >= expected.size(); }));
+  CPPUNIT_ASSERT(connection->received == expected);
+}
+
+void
+TestPeerWriter::test_blocks_returned_while_waiting_for_read() {
+  torrent::system::ThreadPool read_pool("test-read", 1);
+
+  auto connection = connect();
+  auto input      = create_blocks(0, 4);
+  auto read       = create_read();
+  auto next_read  = create_read();
+
+  for (auto& block : input.blocks)
+    block.read = read;
+
+  input.blocks.back().read = next_read;
+
+  connection->add(std::move(input));
+  usleep(20 * 1000);
+
+  CPPUNIT_ASSERT(connection->writer->cancel_block(Piece(0, 0, block_size)));
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+
+  auto expected = sent_block(1) + sent_block(2);
+
+  CPPUNIT_ASSERT(receive(*connection, expected.size()));
+  CPPUNIT_ASSERT(connection->received == expected);
+
+  usleep(20 * 1000);
+  connection->writer->withdraw_blocks();
+  connection->take_report();
+
+  CPPUNIT_ASSERT_EQUAL(size_t{4}, connection->returned.size());
+  CPPUNIT_ASSERT_EQUAL(uint64_t{2 * block_size}, connection->sent_block_bytes);
+  CPPUNIT_ASSERT_EQUAL(uint64_t{2 * block_size}, connection->unused_quota);
+
+  // It is told of the read even though the block has left, and then after it was removed.
+  CPPUNIT_ASSERT(read_pool.add_task(next_read));
+  CPPUNIT_ASSERT(wait_for_true([&] { return next_read->is_read(); }));
+
+  input = create_blocks(5, 6);
+  read  = create_read();
+  input.blocks.front().read = read;
+
+  connection->add(std::move(input));
+  usleep(20 * 1000);
+  connection->close();
+
+  CPPUNIT_ASSERT_EQUAL(size_t{5}, connection->returned.size());
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+  CPPUNIT_ASSERT(wait_for_true([&] { return read->is_read(); }));
+
+  CPPUNIT_ASSERT(poll_until_true([&] { connection->read_all(); return connection->is_peer_at_end; }));
+  CPPUNIT_ASSERT(connection->received == expected);
+}
+
+// The read is finished at any time while the writer goes from having nothing to send to waiting.
+void
+TestPeerWriter::test_many_reads() {
+  torrent::system::ThreadPool read_pool("test-read", 4);
+
+  auto connection = connect();
+
+  for (uint32_t i = 0; i < 2000; i++) {
+    auto input = create_blocks(i % 64, i % 64 + 1);
+    auto read  = create_read();
+
+    input.blocks.front().read = read;
+
+    if (i % 2 == 0) {
+      connection->add(std::move(input));
+      CPPUNIT_ASSERT(read_pool.add_task(read));
+    } else {
+      CPPUNIT_ASSERT(read_pool.add_task(read));
+      connection->add(std::move(input));
+    }
+
+    auto expected = sent_block(i % 64);
+    auto deadline = std::chrono::steady_clock::now() + 5s;
+
+    while (connection->received.size() < expected.size() && std::chrono::steady_clock::now() < deadline)
+      connection->read_all();
+
+    CPPUNIT_ASSERT(connection->received == expected);
+    connection->received.clear();
+  }
 }
 
 void

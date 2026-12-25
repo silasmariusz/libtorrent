@@ -644,8 +644,13 @@ PeerConnection<type>::should_write_piece() {
   if (type == download::Download::CONNECTION_INITIAL_SEED && !should_upload())
     return false;
 
-  if (!m_upload_reader.is_next_block_ready(*m_peer_chunks.upload_queue()))
+  if (m_writer != nullptr) {
+    if (!m_upload_reader.can_hand_over_next_block(*m_peer_chunks.upload_queue()))
+      return false;
+
+  } else if (!m_upload_reader.is_next_block_ready(*m_peer_chunks.upload_queue())) {
     return false;
+  }
 
   if (type == download::Download::CONNECTION_INITIAL_SEED)
     adjust_offered_chunk();

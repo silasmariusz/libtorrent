@@ -18,6 +18,9 @@ class TestPeerWriter : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_quota);
   CPPUNIT_TEST(test_block_of_several_ranges);
   CPPUNIT_TEST(test_encrypted);
+  CPPUNIT_TEST(test_waits_for_read);
+  CPPUNIT_TEST(test_blocks_returned_while_waiting_for_read);
+  CPPUNIT_TEST(test_many_reads);
   CPPUNIT_TEST(test_cancel_block);
   CPPUNIT_TEST(test_withdraw_blocks);
   CPPUNIT_TEST(test_stop_returns_blocks);
@@ -36,6 +39,9 @@ public:
   void test_quota();
   void test_block_of_several_ranges();
   void test_encrypted();
+  void test_waits_for_read();
+  void test_blocks_returned_while_waiting_for_read();
+  void test_many_reads();
   void test_cancel_block();
   void test_withdraw_blocks();
   void test_stop_returns_blocks();
