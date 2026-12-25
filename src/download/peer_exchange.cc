@@ -25,7 +25,7 @@ PeerExchange::PeerExchange(DownloadContext* context, DownloadInfo* info, Connect
     m_connection_list(connection_list),
     m_peer_list(peer_list) {
   context->do_tick.emplace_back([this](uint32_t ticks) {
-      if (ticks % 4 == 0 && m_info->is_active())
+      if (ticks % 2 == 0 && m_info->is_active())
         receive_tick();
     });
 }

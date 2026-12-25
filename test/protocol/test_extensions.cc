@@ -125,7 +125,7 @@ TestExtensions::test_pex_context_ticks() {
   torrent::download::DownloadContext::dispatch(context.do_tick, uint32_t{3});
   CPPUNIT_ASSERT(!info->is_pex_active());
 
-  torrent::download::DownloadContext::dispatch(context.do_tick, uint32_t{4});
+  torrent::download::DownloadContext::dispatch(context.do_tick, uint32_t{6});
   CPPUNIT_ASSERT(info->is_pex_active());
 
   info->unset_flags(torrent::DownloadInfo::flag_pex_enabled);
