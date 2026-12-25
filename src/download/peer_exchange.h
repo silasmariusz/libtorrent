@@ -27,6 +27,10 @@ public:
   PeerExchange& operator=(const PeerExchange&) = delete;
 
   DataBuffer          message(bool initial) const;
+
+  // The peers connected at this moment without the receiver, for a peer that has just connected.
+  DataBuffer          first_message(const PeerConnectionBase* receiver) const;
+
   bool                want_message() const;
   void                receive_tick();
 

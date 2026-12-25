@@ -71,7 +71,7 @@ public:
   ProtocolExtension*  extensions()                    { return m_extensions; }
   DataBuffer*         extension_message()             { return &m_extension_message; }
 
-  void                do_peer_exchange()              { m_up.schedule_pex_exchange(); }
+  void                do_peer_exchange();
   void                set_peer_exchange(bool state);
 
   // These must be implemented by the child class.
@@ -134,11 +134,16 @@ protected:
   void                down_chunk_release();
   void                up_chunk_release();
 
+  void                schedule_first_peer_list();
+
   bool                should_request();
   bool                try_request_pieces();
 
   bool                send_pex_message();
   bool                send_pending_extension();
+
+  // A peer gets its first list of peers right after the handshakes and the next ones with the ticks of the download.
+  enum class FirstPeerList { WAITING, SCHEDULED, SENT, DONE };
 
   DownloadProtocol*   m_download{};
 
@@ -147,6 +152,7 @@ protected:
   RequestList         m_request_list;
   protocol::StateUp   m_up;
   protocol::StateDown m_down;
+  FirstPeerList       m_first_peer_list{FirstPeerList::WAITING};
 
   std::chrono::microseconds m_time_last_read{};
 

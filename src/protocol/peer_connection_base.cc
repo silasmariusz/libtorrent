@@ -131,6 +131,8 @@ PeerConnectionBase::initialize(DownloadProtocol* download, PeerInfo* peerInfo, i
   if (!m_download->file_list()->is_done()) {
     m_down.mark_interested_and_schedule();
   }
+
+  schedule_first_peer_list();
 }
 
 void
@@ -170,6 +172,28 @@ PeerConnectionBase::cleanup() {
   m_down.protocol->set_state(ProtocolRead::INTERNAL_ERROR);
 
   m_download = NULL;
+}
+
+void
+PeerConnectionBase::do_peer_exchange() {
+  bool is_minute_old = m_first_peer_list != FirstPeerList::SENT;
+
+  m_first_peer_list = FirstPeerList::DONE;
+
+  // At most one message a minute, so the tick after the first list is left out. The next message is a full list again.
+  if (is_minute_old)
+    m_up.schedule_pex_exchange();
+}
+
+void
+PeerConnectionBase::schedule_first_peer_list() {
+  if (m_first_peer_list != FirstPeerList::WAITING || !m_extensions->is_initial_pex() || !m_extensions->is_local_enabled(ProtocolExtension::UT_PEX))
+    return;
+
+  m_first_peer_list = FirstPeerList::SCHEDULED;
+
+  m_up.schedule_pex_exchange();
+  write_insert_poll_safe();
 }
 
 void
@@ -677,6 +701,8 @@ PeerConnectionBase::down_extension() {
     return false;
   }
 
+  schedule_first_peer_list();
+
   return m_extensions->is_complete();
 }
 
@@ -957,10 +983,18 @@ PeerConnectionBase::send_pex_message() {
     m_up.clear_pending_pex_toggle();
 
   } else if (m_up.has_pending_pex_exchange() && m_extensions->id(ProtocolExtension::UT_PEX)) {
-    const DataBuffer& pexMessage = m_download->peer_exchange()->message(m_extensions->is_initial_pex());
-    m_extensions->clear_initial_pex();
-
     m_up.clear_pending_pex_exchange();
+
+    DataBuffer pexMessage;
+
+    if (m_first_peer_list == FirstPeerList::SCHEDULED) {
+      pexMessage        = m_download->peer_exchange()->first_message(this);
+      m_first_peer_list = pexMessage.empty() ? FirstPeerList::DONE : FirstPeerList::SENT;
+
+    } else {
+      pexMessage = m_download->peer_exchange()->message(m_extensions->is_initial_pex());
+      m_extensions->clear_initial_pex();
+    }
 
     if (pexMessage.empty())
       return false;

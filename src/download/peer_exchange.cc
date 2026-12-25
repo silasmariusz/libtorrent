@@ -20,6 +20,19 @@
 
 namespace torrent::download {
 
+namespace {
+
+void
+add_peer(std::vector<SocketAddressCompact>& peers, PeerConnectionBase* pcb) {
+  auto* sa          = pcb->peer_info()->socket_address();
+  auto  listen_port = pcb->peer_info()->listen_port();
+
+  if (listen_port != 0 && sa->sa_family == AF_INET)
+    peers.push_back(SocketAddressCompact(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr, htons(listen_port)));
+}
+
+} // namespace
+
 PeerExchange::PeerExchange(DownloadContext* context, DownloadInfo* info, ConnectionList* connection_list, PeerList* peer_list)
   : m_info(info),
     m_connection_list(connection_list),
@@ -33,6 +46,17 @@ PeerExchange::PeerExchange(DownloadContext* context, DownloadInfo* info, Connect
 PeerExchange::~PeerExchange() {
   m_delta.clear();
   m_initial.clear();
+}
+
+DataBuffer
+PeerExchange::first_message(const PeerConnectionBase* receiver) const {
+  pex_list peers;
+
+  for (auto& connection : *m_connection_list)
+    if (connection->m_ptr() != receiver && peers.size() < DownloadInfo::max_size_pex_list())
+      add_peer(peers, connection->m_ptr());
+
+  return ProtocolExtension::generate_ut_pex_message(peers, {});
 }
 
 bool
@@ -87,7 +111,6 @@ PeerExchange::exchange() {
 
   for (auto& connection : *m_connection_list) {
     auto* pcb     = connection->m_ptr();
-    auto* sa      = pcb->peer_info()->socket_address();
     auto* message = pcb->extension_message();
 
     if (!message->empty() && (message->data() == m_initial.data() || message->data() == m_delta.data())) {
@@ -96,8 +119,7 @@ PeerExchange::exchange() {
       message->set(buffer, buffer + message->length(), true);
     }
 
-    if (pcb->peer_info()->listen_port() != 0 && sa->sa_family == AF_INET)
-      current.push_back(SocketAddressCompact(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr, htons(pcb->peer_info()->listen_port())));
+    add_peer(current, pcb);
 
     if (!pcb->extensions()->is_remote_supported(ProtocolExtension::UT_PEX))
       continue;

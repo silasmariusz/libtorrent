@@ -146,7 +146,15 @@ test_peer_exchange::test_lists() {
   auto& first = *peers.front();
   auto& last  = *peers.back();
 
+  // The last peer hears about the others without a tick. The first peer was alone and waits for the next tick.
+  CPPUNIT_ASSERT(last.is_told_about(first));
+  CPPUNIT_ASSERT(!first.is_told_about(last));
+
+  // The next tick may come at once, and a peer gets at most one list a minute.
   core->main()->peer_exchange()->receive_tick();
   CPPUNIT_ASSERT(first.is_told_about(last));
+  CPPUNIT_ASSERT(!last.is_told_about(first));
+
+  core->main()->peer_exchange()->receive_tick();
   CPPUNIT_ASSERT(last.is_told_about(first));
 }
