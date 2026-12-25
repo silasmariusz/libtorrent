@@ -22,6 +22,7 @@ class TestPeerWriter : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_blocks_returned_while_waiting_for_read);
   CPPUNIT_TEST(test_many_reads);
   CPPUNIT_TEST(test_cancel_block);
+  CPPUNIT_TEST(test_cancel_block_waiting_for_read);
   CPPUNIT_TEST(test_withdraw_blocks);
   CPPUNIT_TEST(test_stop_returns_blocks);
   CPPUNIT_TEST(test_peer_closes);
@@ -43,6 +44,7 @@ public:
   void test_blocks_returned_while_waiting_for_read();
   void test_many_reads();
   void test_cancel_block();
+  void test_cancel_block_waiting_for_read();
   void test_withdraw_blocks();
   void test_stop_returns_blocks();
   void test_peer_closes();

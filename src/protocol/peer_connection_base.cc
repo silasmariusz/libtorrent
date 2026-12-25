@@ -354,7 +354,9 @@ PeerConnectionBase::cleanup_writer() {
   main_thread::cancel_callback(m_callback_write);
 
   m_writer->stop();
-  take_writer_report();
+
+  auto report = take_writer_report();
+  release_writer_blocks(report.returned_blocks);
 }
 
 PeerWriter::Report
@@ -367,8 +369,6 @@ PeerConnectionBase::take_writer_report() {
   throttle->node_return(report.unused_quota);
 
   m_download->info()->mutable_up_rate()->insert(report.sent_block_bytes);
-
-  release_writer_blocks(report.returned_blocks);
 
   return report;
 }
@@ -965,6 +965,9 @@ PeerConnectionBase::read_cancel_piece(const Piece& p) {
   if (!is_erased && m_writer != nullptr && m_writer->cancel_block(p)) {
     is_erased = true;
     insert_write();
+
+    // It might have been waiting for that block to be read.
+    ThreadNet::thread_net()->peer_write_pool()->wake_event(m_writer);
   }
 
   if (is_erased) {

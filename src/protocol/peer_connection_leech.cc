@@ -652,8 +652,8 @@ PeerConnection<type>::should_write_piece() {
     return false;
   }
 
-  if (type == download::Download::CONNECTION_INITIAL_SEED)
-    adjust_offered_chunk();
+  if (type == download::Download::CONNECTION_INITIAL_SEED && m_writer == nullptr)
+    adjust_offered_chunk(m_peer_chunks.upload_queue()->front());
 
   return true;
 }
@@ -662,6 +662,15 @@ template<download::Download::ConnectionType type>
 void
 PeerConnection<type>::feed_writer() {
   auto report = take_writer_report();
+
+  if (type == download::Download::CONNECTION_INITIAL_SEED) {
+    for (const auto& block : report.returned_blocks) {
+      if (block.is_sent())
+        adjust_offered_chunk(block.piece);
+    }
+  }
+
+  release_writer_blocks(report.returned_blocks);
 
   if (report.has_failed)
     throw_stream_error(report.error);
@@ -683,7 +692,11 @@ PeerConnection<type>::feed_writer() {
 template<download::Download::ConnectionType type>
 void
 PeerConnection<type>::add_writer_input(PeerWriter::Input& input, const PeerWriter::Report& report) {
-  while (report.queued_message_bytes + input.messages.size() < max_message_bytes_ahead) {
+  // A keepalive is written to the buffer directly.
+  move_messages_to_writer(input);
+
+  // A choke does not wait for the messages before it to be sent, as blocks might follow those.
+  while (m_up.has_pending_choke() || report.queued_message_bytes + input.messages.size() < max_message_bytes_ahead) {
     write_messages();
 
     bool has_extension = send_pending_extension();
@@ -697,13 +710,18 @@ PeerConnection<type>::add_writer_input(PeerWriter::Input& input, const PeerWrite
       move_extension_to_writer(input);
   }
 
-  auto block_bytes = report.queued_block_bytes;
+  uint32_t block_bytes     = report.queued_block_bytes;
+  uint32_t max_block_bytes = max_block_bytes_ahead;
+
+  // What is sent and offered next is decided block by block, after the messages were written.
+  if (type == download::Download::CONNECTION_INITIAL_SEED)
+    max_block_bytes = report.queued_message_bytes < max_message_bytes_ahead ? 1 : 0;
 
   if (m_up.is_choked() && block_bytes == 0)
     m_up.protocol->throttle()->erase(m_peer_chunks.upload_throttle());
 
   // The unchoke goes first.
-  while (block_bytes < max_block_bytes_ahead && !m_up.has_pending_choke() && should_write_piece()) {
+  while (block_bytes < max_block_bytes && !m_up.has_pending_choke() && should_write_piece()) {
     write_prepare_piece();
     move_piece_to_writer(input);
 
@@ -898,12 +916,12 @@ PeerConnection<download::Download::CONNECTION_INITIAL_SEED>::should_upload() {
 
 template<>
 void
-PeerConnection<download::Download::CONNECTION_INITIAL_SEED>::adjust_offered_chunk() {
+PeerConnection<download::Download::CONNECTION_INITIAL_SEED>::adjust_offered_chunk(const Piece& piece) {
   // If we're sending the chunk we last offered, adjust bytes left in it.
-  if (m_peer_chunks.upload_queue()->front().index() != m_data.lastIndex)
+  if (piece.index() != m_data.lastIndex)
     return;
 
-  m_data.bytesLeft -= m_peer_chunks.upload_queue()->front().length();
+  m_data.bytesLeft -= piece.length();
 
   if (!m_data.bytesLeft)
     m_data.lastIndex = InitialSeeding::no_offer;

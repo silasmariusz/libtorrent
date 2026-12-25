@@ -587,6 +587,28 @@ TestPeerWriter::test_cancel_block() {
 }
 
 void
+TestPeerWriter::test_cancel_block_waiting_for_read() {
+  auto connection = connect();
+  auto input      = create_blocks(0, 3);
+
+  // Never read.
+  std::next(input.blocks.begin(), 1)->read = create_read();
+
+  connection->add(std::move(input));
+
+  auto expected = sent_block(0);
+
+  CPPUNIT_ASSERT(receive(*connection, expected.size()));
+  CPPUNIT_ASSERT(connection->writer->cancel_block(Piece(0, block_size, block_size)));
+
+  m_pool->wake_event(connection->writer);
+  expected += sent_block(2);
+
+  CPPUNIT_ASSERT(receive(*connection, expected.size()));
+  CPPUNIT_ASSERT(connection->received == expected);
+}
+
+void
 TestPeerWriter::test_withdraw_blocks() {
   auto connection = connect();
 

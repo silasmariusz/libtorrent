@@ -41,6 +41,7 @@ public:
   // The chunk is to stay mapped until the block has been returned.
   struct Block {
     uint32_t            size() const         { return header_size + piece.length(); }
+    bool                is_sent() const      { return position == size(); }
 
     Piece                         piece;
     ChunkHandle                   chunk;

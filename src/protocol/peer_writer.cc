@@ -426,7 +426,7 @@ PeerWriter::consume_block(uint32_t length) {
   m_block_bytes      -= consumed - header;
   m_quota            -= consumed - header;
 
-  if (block.position == block.size())
+  if (block.is_sent())
     m_returned_blocks.splice(m_returned_blocks.end(), m_blocks, m_blocks.begin());
 
   return length - consumed;
