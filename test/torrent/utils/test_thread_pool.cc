@@ -76,6 +76,8 @@ public:
 
   int                          peer_fd{-1};
 
+  std::atomic<bool>            can_write{true};
+
   // The number of times the event wakes itself.
   std::atomic<int>             self_wakes{};
 
@@ -144,7 +146,7 @@ void
 TestEvent::fill_socket() {
   char buffer[4096]{};
 
-  while (true) {
+  while (can_write) {
     auto result = ::write(file_descriptor(), buffer, sizeof(buffer));
 
     if (result <= 0)
@@ -167,9 +169,9 @@ TestEvent::event_woken() {
 
   can_continue.wait(false);
 
-  if (!is_polling()) {
-    fill_socket();
+  fill_socket();
 
+  if (!is_polling()) {
     torrent::this_thread::poll()->open(this);
     torrent::this_thread::poll()->insert_write_edge(this);
   }
@@ -589,27 +591,28 @@ TestThreadPool::test_event_writes_on_edge() {
 
   auto event = TestEvent::create();
 
-  CPPUNIT_ASSERT(pool.add_event(event));
-  CPPUNIT_ASSERT(wait_for_true([&] { return event->woken_count == 1 && pool.idle_thread_count() == 1; }));
+  event->can_write = false;
 
+  // There is room in the socket all the time, which is an event only once.
+  CPPUNIT_ASSERT(pool.add_event(event));
+  CPPUNIT_ASSERT(wait_for_true([&] { return event->write_count == 1; }));
+
+  std::this_thread::sleep_for(50ms);
+
+  CPPUNIT_ASSERT(event->write_count == 1);
+
+  event->can_write = true;
+  pool.wake_event(event);
+
+  CPPUNIT_ASSERT(wait_for_true([&] { return event->woken_count == 2; }));
+
+  // Now it was full, so there is an event when it has room again.
   auto written_size = event->written_size.load();
-  auto write_count  = event->write_count.load();
 
   CPPUNIT_ASSERT(written_size != 0);
   CPPUNIT_ASSERT(event->read_all() >= written_size);
-  CPPUNIT_ASSERT(wait_for_true([&] { return event->write_count > write_count; }));
+  CPPUNIT_ASSERT(wait_for_true([&] { return event->write_count > 1; }));
   CPPUNIT_ASSERT(event->written_size > written_size);
-
-  // Full again, so there are no more calls.
-  while (event->read_all() != 0)
-    std::this_thread::sleep_for(10ms);
-
-  std::this_thread::sleep_for(50ms);
-
-  write_count = event->write_count;
-  std::this_thread::sleep_for(50ms);
-
-  CPPUNIT_ASSERT(event->write_count == write_count);
 
   pool.remove_event(event);
 }
@@ -621,7 +624,7 @@ TestThreadPool::test_event_wakes_itself() {
   auto event_1 = TestEvent::create();
   auto event_2 = TestEvent::create();
 
-  event_1->self_wakes = 1000000;
+  event_1->self_wakes = 1 << 30;
 
   CPPUNIT_ASSERT(pool.add_event(event_1));
   CPPUNIT_ASSERT(pool.add_event(event_2));
