@@ -196,6 +196,16 @@ PeerConnectionBase::schedule_first_peer_list() {
   write_insert_poll_safe();
 }
 
+// Clients send a list a minute. A peer that sends them faster has one read every 10 seconds and the others skipped.
+bool
+PeerConnectionBase::want_peer_list() {
+  if (this_thread::cached_time() < m_time_next_peer_list || !m_download->peer_exchange()->want_message())
+    return false;
+
+  m_time_next_peer_list = this_thread::cached_time() + 10s;
+  return true;
+}
+
 void
 PeerConnectionBase::set_peer_exchange(bool state) {
   if (m_extensions->is_default() || !m_extensions->is_remote_supported(ProtocolExtension::UT_PEX))

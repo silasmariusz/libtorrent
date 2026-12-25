@@ -135,6 +135,7 @@ protected:
   void                up_chunk_release();
 
   void                schedule_first_peer_list();
+  bool                want_peer_list();
 
   bool                should_request();
   bool                try_request_pieces();
@@ -155,6 +156,7 @@ protected:
   FirstPeerList       m_first_peer_list{FirstPeerList::WAITING};
 
   std::chrono::microseconds m_time_last_read{};
+  std::chrono::microseconds m_time_next_peer_list{};
 
   DataBuffer          m_extension_message;
   uint32_t            m_extension_offset;
