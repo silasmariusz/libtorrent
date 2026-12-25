@@ -17,7 +17,6 @@
 #include "protocol/peer_connection_leech.h"
 #include "protocol/protocol_base.h"
 #include "test/helpers/network.h"
-#include "torrent/data/block_list.h"
 #include "torrent/download/choke_group.h"
 #include "torrent/download/choke_queue.h"
 #include "torrent/exceptions.h"
@@ -166,7 +165,7 @@ public:
     m_state               = READ_PEER;
     m_task_timeout.slot() = [] {};
     m_writeBuffer.reset();
-    m_readBuffer.write_range(remote_id.begin(), remote_id.end());
+    m_readBuffer.write_range(m_remote_id.begin(), m_remote_id.end());
 
     CPPUNIT_ASSERT(read_peer());
     torrent::this_thread::scheduler()->erase(&m_task_timeout);
@@ -182,7 +181,7 @@ public:
   }
 
 private:
-  const std::string     remote_id{"-XX0001-abcdefghijkl"};
+  const std::string     m_remote_id{"-XX0001-abcdefghijkl"};
   torrent::ThrottleList m_throttle;
 };
 
