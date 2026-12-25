@@ -58,8 +58,6 @@ PeerConnection<type>::initialize_custom() {
 //     m_up.protocol->set_position(0);
 //     m_up.protocol->set_state(ProtocolWrite::WRITE_BITFIELD_HEADER);
 //   }
-
-  create_writer();
 }
 
 template<download::Download::ConnectionType type>

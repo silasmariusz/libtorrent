@@ -340,8 +340,13 @@ void
 PeerConnectionBase::create_writer() {
   auto writer = std::make_shared<PeerWriter>(file_descriptor(), m_encryption, [this] { event_write(); });
 
-  if (ThreadNet::thread_net()->peer_write_pool()->add_event(writer))
-    m_writer = std::move(writer);
+  if (!ThreadNet::thread_net()->peer_write_pool()->add_event(writer))
+    return;
+
+  m_writer = std::move(writer);
+
+  this_thread::poll()->remove_write(this);
+  insert_write();
 }
 
 void

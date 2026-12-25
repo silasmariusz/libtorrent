@@ -48,6 +48,9 @@ public:
   void                initialize(DownloadProtocol* download, PeerInfo* p, int fd, Bitfield* bitfield, EncryptionInfo* encryptionInfo, ProtocolExtension* extensions);
   void                cleanup();
 
+  // The connection sends by itself without a writer, also when there is no thread for it.
+  void                create_writer();
+
   const auto&         up() const                      { return m_up; }
   const auto&         down() const                    { return m_down; }
 
@@ -114,8 +117,6 @@ protected:
 
   auto&               down_mutable();
 
-  // The connection sends by itself if there is no thread for the writer.
-  void                create_writer();
   void                cleanup_writer();
 
   PeerWriter::Report  take_writer_report();
