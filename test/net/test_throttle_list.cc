@@ -64,6 +64,25 @@ test_throttle_list::test_take_and_return() {
 }
 
 void
+test_throttle_list::test_take_before_enabled() {
+  ThrottleList list;
+  ThrottleNode node(30);
+
+  node.set_list_iterator(list.end());
+  list.insert(&node);
+
+  CPPUNIT_ASSERT_EQUAL(uint32_t{1 << 20}, list.node_take(&node, 1 << 20));
+
+  list.enable();
+  list.node_return(1 << 20);
+
+  CPPUNIT_ASSERT_EQUAL(uint32_t{0}, list.unallocated_quota());
+  CPPUNIT_ASSERT_EQUAL(uint32_t{0}, list.node_take(&node, 1 << 20));
+
+  list.erase(&node);
+}
+
+void
 test_throttle_list::test_take_is_not_the_nodes() {
   ThrottleList list;
   ThrottleNode node(30);

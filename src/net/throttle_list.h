@@ -60,6 +60,7 @@ public:
 
   // For data that is sent by another thread, which is given its quota ahead. What it took is no
   // longer the node's, so return what isn't used. Rates are updated by 'node_sent', once it is.
+  // What was taken while disabled isn't given back once enabled.
   uint32_t            node_take(ThrottleNode* node, uint32_t wanted);
   void                node_return(uint32_t unused);
   void                node_sent(ThrottleNode* node, uint32_t used);
@@ -77,6 +78,7 @@ public:
 
 private:
   inline void         allocate_quota(ThrottleNode* node);
+  void                add_node_rate(ThrottleNode* node, uint32_t used);
   void                deduct_quota(ThrottleNode* node, uint32_t used);
 
   bool                m_enabled{false};
@@ -85,6 +87,7 @@ private:
   uint32_t            m_outstandingQuota{0};
   uint32_t            m_unallocatedQuota{0};
   uint32_t            m_unusedUnthrottledQuota{0};
+  uint32_t            m_takenQuota{0};
 
   uint32_t            m_rateAdded{0};
 
