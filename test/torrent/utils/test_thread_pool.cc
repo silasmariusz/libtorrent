@@ -547,6 +547,30 @@ TestThreadPool::test_event_is_woken_and_reported() {
   pool.remove_event(event);
 }
 
+// A task finishes when another is being received, with an event yet to be.
+void
+TestThreadPool::test_task_finishes_beside_reported_event() {
+  torrent::system::ThreadPool pool("test-pool", 4);
+
+  auto event  = TestEvent::create();
+  auto task_1 = TestTask::create();
+  auto task_2 = TestTask::create();
+
+  task_1->slot_received = [&] {
+      CPPUNIT_ASSERT(pool.add_task(task_2));
+      CPPUNIT_ASSERT(wait_for_true([&] { return task_2->is_running && pool.idle_thread_count() == 1; }));
+    };
+
+  CPPUNIT_ASSERT(pool.add_event(event));
+  CPPUNIT_ASSERT(pool.add_task(task_1));
+  CPPUNIT_ASSERT(wait_for_true([&] { return event->woken_count == 1 && pool.idle_thread_count() == 1; }));
+
+  CPPUNIT_ASSERT(poll_until_true([&] { return task_2->is_finished(); }));
+  CPPUNIT_ASSERT(event->reported_count == 1);
+
+  pool.remove_event(event);
+}
+
 void
 TestThreadPool::test_events_are_spread_over_the_threads() {
   torrent::system::ThreadPool pool("test-pool", 2);

@@ -376,7 +376,7 @@ ThreadPool::finish_task(task_ptr task) {
   {
     auto lock = std::scoped_lock(m_mutex);
 
-    should_signal = m_finished_tasks.empty() && m_reported_events.empty();
+    should_signal = m_finished_tasks.empty();
     m_finished_tasks.push_back(std::move(task));
   }
 
@@ -395,7 +395,7 @@ ThreadPool::report_event(event_ptr event) {
       return;
 
     event->m_is_reported = true;
-    should_signal        = m_finished_tasks.empty() && m_reported_events.empty();
+    should_signal        = m_reported_events.empty();
 
     m_reported_events.push_back(std::move(event));
   }
