@@ -9,6 +9,7 @@
 #include "download/chunk_statistics.h"
 #include "download/download_protocol.h"
 #include "download/peer_exchange.h"
+#include "net/thread_net.h"
 #include "protocol/extensions.h"
 #include "protocol/initial_seed.h"
 #include "torrent/download/choke_group.h"
@@ -57,6 +58,8 @@ PeerConnection<type>::initialize_custom() {
 //     m_up.protocol->set_position(0);
 //     m_up.protocol->set_state(ProtocolWrite::WRITE_BITFIELD_HEADER);
 //   }
+
+  create_writer();
 }
 
 template<download::Download::ConnectionType type>
@@ -110,7 +113,7 @@ PeerConnection<type>::receive_keepalive() {
     ProtocolBuffer<512>::iterator old_end = m_up.protocol->buffer()->end();
     m_up.protocol->write_keepalive();
 
-    if (is_encrypted())
+    if (is_encrypted() && m_writer == nullptr)
       m_encryption.encrypt(old_end, m_up.protocol->buffer()->end() - old_end);
   }
 
@@ -546,13 +549,33 @@ inline void
 PeerConnection<type>::fill_write_buffer() {
   auto old_end = m_up.protocol->buffer()->end();
 
+  write_messages();
+
+  if (!send_pending_extension() && should_write_piece())
+    write_prepare_piece();
+
+  if (is_encrypted())
+    m_encryption.encrypt(old_end, m_up.protocol->buffer()->end() - old_end);
+}
+
+template<download::Download::ConnectionType type>
+void
+PeerConnection<type>::write_messages() {
   // No need to use delayed choke ever.
   if (m_up.has_pending_choke() && m_up.protocol->can_write_choke()) {
     m_up.clear_pending_choke();
     m_up.protocol->write_choke(m_up.is_choked());
 
     if (m_up.is_choked()) {
-      m_up.protocol->throttle()->erase(m_peer_chunks.upload_throttle());
+      // The writer still needs quota for a block that it has started, it sends the choke after that.
+      if (m_writer != nullptr) {
+        m_writer->withdraw_blocks();
+        insert_write();
+
+      } else {
+        m_up.protocol->throttle()->erase(m_peer_chunks.upload_throttle());
+      }
+
       m_upload_reader.clear();
       up_chunk_release();
 
@@ -612,28 +635,90 @@ PeerConnection<type>::fill_write_buffer() {
     if (m_up.protocol->can_write_have())
       offer_chunk();
   }
+}
 
-  if (!send_pending_extension() &&
-      !m_up.is_choked() &&
-      !m_peer_chunks.upload_queue()->empty() &&
-      m_up.protocol->can_write_piece() &&
-      (type != download::Download::CONNECTION_INITIAL_SEED || should_upload()) &&
-      m_upload_reader.is_next_block_ready(*m_peer_chunks.upload_queue())) {
+template<download::Download::ConnectionType type>
+bool
+PeerConnection<type>::should_write_piece() {
+  if (m_up.is_choked() || m_peer_chunks.upload_queue()->empty() || !m_up.protocol->can_write_piece())
+    return false;
 
-    if (type == download::Download::CONNECTION_INITIAL_SEED)
-      adjust_offered_chunk();
+  if (type == download::Download::CONNECTION_INITIAL_SEED && !should_upload())
+    return false;
 
-    write_prepare_piece();
+  if (!m_upload_reader.is_next_block_ready(*m_peer_chunks.upload_queue()))
+    return false;
+
+  if (type == download::Download::CONNECTION_INITIAL_SEED)
+    adjust_offered_chunk();
+
+  return true;
+}
+
+template<download::Download::ConnectionType type>
+void
+PeerConnection<type>::feed_writer() {
+  auto report = take_writer_report();
+
+  if (report.has_failed)
+    throw_stream_error(report.error);
+
+  PeerWriter::Input input;
+
+  try {
+    add_writer_input(input, report);
+
+  } catch (...) {
+    release_writer_blocks(input.blocks);
+    throw;
   }
 
-  if (is_encrypted())
-    m_encryption.encrypt(old_end, m_up.protocol->buffer()->end() - old_end);
+  if (!input.empty() && m_writer->add_input(std::move(input)))
+    ThreadNet::thread_net()->peer_write_pool()->wake_event(m_writer);
+}
+
+template<download::Download::ConnectionType type>
+void
+PeerConnection<type>::add_writer_input(PeerWriter::Input& input, const PeerWriter::Report& report) {
+  while (report.queued_message_bytes + input.messages.size() < max_message_bytes_ahead) {
+    write_messages();
+
+    bool has_extension = send_pending_extension();
+
+    if (m_up.protocol->buffer()->remaining() == 0)
+      break;
+
+    move_messages_to_writer(input);
+
+    if (has_extension)
+      move_extension_to_writer(input);
+  }
+
+  auto block_bytes = report.queued_block_bytes;
+
+  if (m_up.is_choked() && block_bytes == 0)
+    m_up.protocol->throttle()->erase(m_peer_chunks.upload_throttle());
+
+  // The unchoke goes first.
+  while (block_bytes < max_block_bytes_ahead && !m_up.has_pending_choke() && should_write_piece()) {
+    write_prepare_piece();
+    move_piece_to_writer(input);
+
+    block_bytes += m_up.piece.length();
+  }
+
+  input.quota = take_writer_quota(report, block_bytes);
 }
 
 template<download::Download::ConnectionType type>
 void
 PeerConnection<type>::event_write() {
   try {
+
+    if (m_writer != nullptr) {
+      feed_writer();
+      return;
+    }
 
     do {
 
