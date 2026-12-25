@@ -177,34 +177,43 @@ ProtocolExtension::generate_toggle_message(MessageType t, bool on) {
 }
 
 DataBuffer
-ProtocolExtension::generate_ut_pex_message(const PEXList& added, const PEXList& removed) {
-  if (added.empty() && removed.empty())
+ProtocolExtension::generate_ut_pex_message(const PEXList& added, const PEXList& removed, const PEXList6& added6, const PEXList6& removed6) {
+  if (added.empty() && removed.empty() && added6.empty() && removed6.empty())
     return DataBuffer();
 
-  int added_len   = added.size() * 6;
-  int removed_len = removed.size() * 6;
+  size_t max_length = 80 + (added.size() + removed.size()) * sizeof(SocketAddressCompact) +
+                      (added6.size() + removed6.size()) * sizeof(SocketAddressCompact6);
 
-  // Manually create bencoded map { "added" => added, "dropped" => dropped }
-  auto buffer = new char[32 + added_len + removed_len];
-  auto end = buffer;
+  auto buffer = new char[max_length];
+  auto end    = buffer;
 
-  end += sprintf(end, "d5:added%d:", added_len);
+  auto write_list = [&end](const char* key, const auto& list) {
+      size_t length = list.size() * sizeof(list[0]);
 
-  if (!added.empty())
-    memcpy(end, added.begin()->c_str(), added_len);
+      end += sprintf(end, "%zu:%s%zu:", strlen(key), key, length);
 
-  end += added_len;
+      if (length != 0)
+        memcpy(end, list.data(), length);
 
-  end += sprintf(end, "7:dropped%d:", removed_len);
+      end += length;
+    };
 
-  if (!removed.empty())
-    memcpy(end, removed.begin()->c_str(), removed_len);
+  // Manually create bencoded map { "added" => added, "added6" => added6, "dropped" => removed, "dropped6" => removed6 }
+  *end++ = 'd';
 
-  end += removed_len;
+  write_list("added", added);
+
+  if (!added6.empty())
+    write_list("added6", added6);
+
+  write_list("dropped", removed);
+
+  if (!removed6.empty())
+    write_list("dropped6", removed6);
 
   *end++ = 'e';
 
-  if (end - buffer > 32 + added_len + removed_len)
+  if (static_cast<size_t>(end - buffer) > max_length)
     throw internal_error("ProtocolExtension::ut_pex_message wrote beyond buffer.");
 
   return DataBuffer(buffer, end);

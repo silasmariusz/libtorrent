@@ -20,6 +20,7 @@
 #include "protocol/peer_connection_base.h"
 #include "torrent/download/download.h"
 #include "torrent/download_info.h"
+#include "torrent/net/address_info.h"
 #include "torrent/object.h"
 #include "torrent/peer/connection_list.h"
 #include "torrent/runtime/client_config.h"
@@ -40,15 +41,12 @@ struct wire_peer {
     CPPUNIT_ASSERT_EQUAL(0, ::socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, sockets));
     fd = sockets[1];
 
-    sockaddr_in sa{};
-    sa.sin_family = AF_INET;
-    sa.sin_port   = htons(40104);
-    CPPUNIT_ASSERT_EQUAL(1, ::inet_pton(AF_INET, ip.c_str(), &sa.sin_addr));
+    auto sa = torrent::ai_get_first_sa(ip.c_str(), "40104");
 
     auto  handshake = std::make_unique<torrent::Handshake>();
     auto* ptr       = handshake.get();
     CPPUNIT_ASSERT(torrent::runtime::socket_manager()->open_event_or_cleanup(ptr, torrent::runtime::category_generic, [&] {
-        torrent::manager->handshake_manager()->add_incoming(handshake, sockets[0], reinterpret_cast<sockaddr*>(&sa));
+        torrent::manager->handshake_manager()->add_incoming(handshake, sockets[0], sa.get());
       }, {}));
 
     std::string message = "\x13" "BitTorrent protocol" + std::string("\0\0\0\0\0\x10\0\0", 8) + core->info()->hash().str();
@@ -84,10 +82,11 @@ struct wire_peer {
     auto        length = ::read(fd, buffer, sizeof(buffer));
     std::string received(buffer, std::max<ssize_t>(length, 0));
 
-    in_addr addr{};
-    ::inet_pton(AF_INET, other.address.c_str(), &addr);
+    char addr[16];
+    bool is_v6 = other.address.find(':') != std::string::npos;
+    ::inet_pton(is_v6 ? AF_INET6 : AF_INET, other.address.c_str(), addr);
 
-    return received.find(std::string(reinterpret_cast<char*>(&addr), 4) + "\x1a\xe1") != std::string::npos;
+    return received.find(std::string(addr, is_v6 ? 16 : 4) + "\x1a\xe1") != std::string::npos;
   }
 
   std::string                  address;
@@ -141,14 +140,16 @@ test_peer_exchange::test_lists() {
   std::vector<std::unique_ptr<wire_peer>> peers;
 
   for (int i = 1; i <= 10; i++)
-    peers.push_back(std::make_unique<wire_peer>(core, "10.0.0." + std::to_string(i)));
+    peers.push_back(std::make_unique<wire_peer>(core, (i == 2 ? "2001:db8::" : "10.0.0.") + std::to_string(i)));
 
   auto& first = *peers.front();
+  auto& ipv6  = *peers[1];
   auto& last  = *peers.back();
 
   // The last peer hears about the others without a tick. The first peer was alone and waits for the next tick.
   CPPUNIT_ASSERT(last.is_told_about(first));
   CPPUNIT_ASSERT(!first.is_told_about(last));
+  CPPUNIT_ASSERT(peers[2]->is_told_about(ipv6));
 
   // The next tick may come at once, and a peer gets at most one list a minute.
   core->main()->peer_exchange()->receive_tick();
@@ -157,4 +158,5 @@ test_peer_exchange::test_lists() {
 
   core->main()->peer_exchange()->receive_tick();
   CPPUNIT_ASSERT(last.is_told_about(first));
+  CPPUNIT_ASSERT(peers[2]->is_told_about(ipv6));
 }

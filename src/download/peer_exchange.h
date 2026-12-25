@@ -16,10 +16,18 @@ namespace download {
 
 struct DownloadContext;
 
+// The peers of one address family: those of the last full list, and what has changed since the list before it.
+template <typename Address>
+struct PeerExchangeList {
+  void update(std::vector<Address> current);
+
+  std::vector<Address> peers;
+  std::vector<Address> added;
+  std::vector<Address> removed;
+};
+
 class PeerExchange {
 public:
-  using pex_list = std::vector<SocketAddressCompact>;
-
   PeerExchange(DownloadContext* context, DownloadInfo* info, ConnectionList* connection_list, PeerList* peer_list);
   ~PeerExchange();
 
@@ -37,13 +45,14 @@ public:
 private:
   void                exchange();
   int                 update_state();
-  void                update_messages(pex_list current);
+  void                update_messages();
 
   DownloadInfo*       m_info;
   ConnectionList*     m_connection_list;
   PeerList*           m_peer_list;
 
-  pex_list            m_peers;
+  PeerExchangeList<SocketAddressCompact>  m_peers;
+  PeerExchangeList<SocketAddressCompact6> m_peers6;
 
   DataBuffer          m_delta;
   DataBuffer          m_initial;

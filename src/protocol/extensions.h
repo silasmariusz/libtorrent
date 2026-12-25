@@ -25,7 +25,8 @@ public:
     SKIP_EXTENSION,
   };
 
-  using PEXList = std::vector<SocketAddressCompact>;
+  using PEXList  = std::vector<SocketAddressCompact>;
+  using PEXList6 = std::vector<SocketAddressCompact6>;
 
   static constexpr int    flag_default           = 1<<0;
   static constexpr int    flag_initial_handshake = 1<<1;
@@ -68,7 +69,7 @@ public:
 
   DataBuffer          generate_handshake_message();
   static DataBuffer   generate_toggle_message(MessageType t, bool on);
-  static DataBuffer   generate_ut_pex_message(const PEXList& added, const PEXList& removed);
+  static DataBuffer   generate_ut_pex_message(const PEXList& added, const PEXList& removed, const PEXList6& added6, const PEXList6& removed6);
 
   // Return peer's extension ID for the given extension type, or 0 if
   // disabled by peer.

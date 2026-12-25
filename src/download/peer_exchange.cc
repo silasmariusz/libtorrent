@@ -23,12 +23,17 @@ namespace torrent::download {
 namespace {
 
 void
-add_peer(std::vector<SocketAddressCompact>& peers, PeerConnectionBase* pcb) {
+add_peer(ProtocolExtension::PEXList& peers, ProtocolExtension::PEXList6& peers6, PeerConnectionBase* pcb) {
   auto* sa          = pcb->peer_info()->socket_address();
   auto  listen_port = pcb->peer_info()->listen_port();
 
-  if (listen_port != 0 && sa->sa_family == AF_INET)
-    peers.push_back(SocketAddressCompact(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr, htons(listen_port)));
+  if (listen_port == 0)
+    return;
+
+  if (sa->sa_family == AF_INET)
+    peers.emplace_back(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr, htons(listen_port));
+  else if (sa->sa_family == AF_INET6)
+    peers6.emplace_back(reinterpret_cast<const sockaddr_in6*>(sa)->sin6_addr, htons(listen_port));
 }
 
 } // namespace
@@ -50,13 +55,14 @@ PeerExchange::~PeerExchange() {
 
 DataBuffer
 PeerExchange::first_message(const PeerConnectionBase* receiver) const {
-  pex_list peers;
+  ProtocolExtension::PEXList  peers;
+  ProtocolExtension::PEXList6 peers6;
 
   for (auto& connection : *m_connection_list)
-    if (connection->m_ptr() != receiver && peers.size() < DownloadInfo::max_size_pex_list())
-      add_peer(peers, connection->m_ptr());
+    if (connection->m_ptr() != receiver && peers.size() + peers6.size() < DownloadInfo::max_size_pex_list())
+      add_peer(peers, peers6, connection->m_ptr());
 
-  return ProtocolExtension::generate_ut_pex_message(peers, {});
+  return ProtocolExtension::generate_ut_pex_message(peers, {}, peers6, {});
 }
 
 bool
@@ -107,7 +113,9 @@ PeerExchange::exchange() {
     throw internal_error("PeerExchange::exchange called on inactive download.");
 
   int toggle_pex = update_state();
-  pex_list current;
+
+  ProtocolExtension::PEXList  current;
+  ProtocolExtension::PEXList6 current6;
 
   for (auto& connection : *m_connection_list) {
     auto* pcb     = connection->m_ptr();
@@ -119,7 +127,7 @@ PeerExchange::exchange() {
       message->set(buffer, buffer + message->length(), true);
     }
 
-    add_peer(current, pcb);
+    add_peer(current, current6, pcb);
 
     if (!pcb->extensions()->is_remote_supported(ProtocolExtension::UT_PEX))
       continue;
@@ -143,46 +151,53 @@ PeerExchange::exchange() {
     pcb->do_peer_exchange();
   }
 
-  update_messages(std::move(current));
+  m_peers.update(std::move(current));
+  m_peers6.update(std::move(current6));
+
+  update_messages();
 }
 
+template <typename Address>
 void
-PeerExchange::update_messages(pex_list current) {
+PeerExchangeList<Address>::update(std::vector<Address> current) {
   auto address_less = [](const auto& lhs, const auto& rhs) {
-    return lhs.addr < rhs.addr || (lhs.addr == rhs.addr && lhs.port < rhs.port);
+    return std::memcmp(&lhs, &rhs, sizeof(Address)) < 0;
   };
 
   std::sort(current.begin(), current.end(), address_less);
 
-  pex_list added;
-  added.reserve(current.size());
-  std::set_difference(current.begin(), current.end(), m_peers.begin(), m_peers.end(), std::back_inserter(added), address_less);
+  added.clear();
+  std::set_difference(current.begin(), current.end(), peers.begin(), peers.end(), std::back_inserter(added), address_less);
 
-  pex_list removed;
-  removed.reserve(m_peers.size());
-  std::set_difference(m_peers.begin(), m_peers.end(), current.begin(), current.end(), std::back_inserter(removed), address_less);
+  removed.clear();
+  std::set_difference(peers.begin(), peers.end(), current.begin(), current.end(), std::back_inserter(removed), address_less);
 
-  if (current.size() > DownloadInfo::max_size_pex_list()) {
-    if (added.size() < current.size() - DownloadInfo::max_size_pex_list())
-      throw internal_error("PeerExchange::update_messages: too few added peers.");
-
-    added.erase(added.end() - (current.size() - DownloadInfo::max_size_pex_list()), added.end());
-    auto erase_itr = std::set_difference(m_peers.begin(), m_peers.end(), removed.begin(), removed.end(), m_peers.begin(), address_less);
-    m_peers.erase(erase_itr, m_peers.end());
-    m_peers.insert(m_peers.end(), added.begin(), added.end());
-    std::sort(m_peers.begin(), m_peers.end(), address_less);
-  } else {
-    m_peers.swap(current);
+  if (current.size() <= DownloadInfo::max_size_pex_list()) {
+    peers = std::move(current);
+    return;
   }
 
-  current.clear();
+  if (added.size() < current.size() - DownloadInfo::max_size_pex_list())
+    throw internal_error("PeerExchangeList::update: too few added peers.");
+
+  added.erase(added.end() - (current.size() - DownloadInfo::max_size_pex_list()), added.end());
+
+  auto erase_itr = std::set_difference(peers.begin(), peers.end(), removed.begin(), removed.end(), peers.begin(), address_less);
+  peers.erase(erase_itr, peers.end());
+  peers.insert(peers.end(), added.begin(), added.end());
+  std::sort(peers.begin(), peers.end(), address_less);
+}
+
+void
+PeerExchange::update_messages() {
   m_delta.clear();
 
-  if (!added.empty() || !m_peers.empty()) {
-    m_delta = ProtocolExtension::generate_ut_pex_message(added, removed);
-    m_initial.clear();
-    m_initial = ProtocolExtension::generate_ut_pex_message(m_peers, current);
-  }
+  if (m_peers.peers.empty() && m_peers6.peers.empty())
+    return;
+
+  m_delta = ProtocolExtension::generate_ut_pex_message(m_peers.added, m_peers.removed, m_peers6.added, m_peers6.removed);
+  m_initial.clear();
+  m_initial = ProtocolExtension::generate_ut_pex_message(m_peers.peers, {}, m_peers6.peers, {});
 }
 
 } // namespace torrent::download
