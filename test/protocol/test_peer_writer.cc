@@ -11,6 +11,8 @@
 #include <unistd.h>
 
 #include "data/chunk.h"
+#include "net/throttle_list.h"
+#include "protocol/peer_connection_base.h"
 #include "test/helpers/test_utils.h"
 #include "torrent/exceptions.h"
 #include "torrent/runtime/socket_manager.h"
@@ -76,6 +78,11 @@ create_blocks(uint32_t first, uint32_t last) {
 
   return input;
 }
+
+struct WriterRule : public torrent::PeerConnectionBase {
+  using PeerConnectionBase::is_writer_worthwhile;
+  using PeerConnectionBase::min_rate_for_writer;
+};
 
 // Nothing is read before the task is added to a pool.
 std::shared_ptr<torrent::ChunkReadTask>
@@ -708,4 +715,24 @@ TestPeerWriter::test_many_writers() {
       connection->received.clear();
     }
   }
+}
+
+void
+TestPeerWriter::test_worthwhile() {
+  torrent::ThrottleList throttle;
+
+  CPPUNIT_ASSERT(!WriterRule::is_writer_worthwhile(&throttle));
+
+  throttle.enable();
+  CPPUNIT_ASSERT(WriterRule::is_writer_worthwhile(&throttle));
+
+  throttle.disable();
+  CPPUNIT_ASSERT(!WriterRule::is_writer_worthwhile(&throttle));
+
+  while (throttle.rate_slow()->rate() < WriterRule::min_rate_for_writer) {
+    CPPUNIT_ASSERT(!WriterRule::is_writer_worthwhile(&throttle));
+    throttle.add_rate(32 << 20);
+  }
+
+  CPPUNIT_ASSERT(WriterRule::is_writer_worthwhile(&throttle));
 }
