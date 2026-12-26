@@ -12,7 +12,8 @@
 #include "data/socket_file.h"
 #include "torrent/exceptions.h"
 #include "torrent/data/file.h"
-#include "torrent/utils/chrono.h"
+#include "torrent/ext/chrono.h"
+#include "torrent/ext/limited_vector.h"
 #include "utils/fd_close_queue.h"
 
 namespace torrent {
@@ -173,28 +174,11 @@ FileManager::get_least_active(unsigned int count) {
   if (count == 0)
     return {};
 
-  std::vector<File*> files;
-  files.reserve(count);
+  ext::limited_vector<File*, compare_file_by_last_touched> files(count);
 
-  for (auto* file : *this) {
-    if (files.size() == count) {
-      if (file->last_touched() >= files.back()->last_touched())
-        continue;
+  ext::copy_limited(begin(), end(), files);
 
-      files.back() = file;
-    } else {
-      files.push_back(file);
-    }
-
-    for (auto itr = std::prev(files.end()); itr != files.begin(); --itr) {
-      if ((*itr)->last_touched() >= (*std::prev(itr))->last_touched())
-        break;
-
-      std::iter_swap(itr, std::prev(itr));
-    }
-  }
-
-  return files;
+  return files.move_as_vector();
 }
 
 void
@@ -217,6 +201,9 @@ FileManager::evict_least_active(unsigned int count) {
   }
 
   m_least_active_cache.clear();
+
+  if (files_to_close.size() > count)
+    files_to_close.resize(count);
 
   close_files(files_to_close);
 
@@ -273,7 +260,7 @@ FileManager::periodic_close_idle() {
     if (!file->is_open())
       continue;
 
-    auto last_touched = utils::cast_seconds(file->last_touched_usec());
+    auto last_touched = ext::cast_seconds(file->last_touched_usec());
 
     if (last_touched < cached_seconds && cached_seconds - last_touched > m_close_idle_timeout)
       files.push_back(file);

@@ -151,6 +151,16 @@ Tracker::tracker_id() const {
   return m_worker->tracker_id_safe();
 }
 
+std::string
+Tracker::error_message() const {
+  return m_worker->error_message_safe();
+}
+
+std::string
+Tracker::warning_message() const {
+  return m_worker->warning_message_safe();
+}
+
 void
 Tracker::enable() {
   {
@@ -214,6 +224,13 @@ Tracker::lock_and_call_state(const std::function<void(const TrackerState&)>& fn)
 void
 Tracker::clear_stats() {
   m_worker->lock_and_clear_stats();
+}
+
+void
+Tracker::set_disownable() {
+  auto lock_guard = m_worker->lock_guard();
+
+  m_worker->m_state.m_flags |= tracker::TrackerState::flag_disownable;
 }
 
 } // namespace torrent::tracker

@@ -4,17 +4,19 @@
 
 #include <algorithm>
 
-#include "download/download_main.h"
+#include "download/download_context.h"
+#include "download/download_protocol.h"
 #include "net/address_list.h"
 #include "protocol/peer_connection_base.h"
 #include "torrent/exceptions.h"
+#include "torrent/data/file_list.h"
 #include "torrent/download_info.h"
 #include "torrent/download/choke_group.h"
 #include "torrent/download/choke_queue.h"
 #include "torrent/net/socket_address.h"
 #include "torrent/peer/peer.h"
 #include "torrent/peer/peer_info.h"
-#include "utils/functional.h"
+#include "torrent/utils/functional.h"
 
 // When a peer is connected it should be removed from the list of
 // available peers.
@@ -24,8 +26,28 @@
 
 namespace torrent {
 
-ConnectionList::ConnectionList(DownloadMain* download) :
+ConnectionList::ConnectionList(DownloadProtocol* download) :
     m_download(download) {
+}
+
+void
+ConnectionList::register_events(download::DownloadContext* context) {
+  context->do_cleanup.emplace_back([this] { clear(); });
+  context->do_tick.emplace_back([this](uint32_t ticks) {
+      if (!m_download->info()->is_open() || ticks % 4 != 0)
+        return;
+
+      for (auto itr = begin(); itr != end();) {
+        int flags = (*itr)->m_ptr()->receive_keepalive();
+
+        if (flags != 0) {
+          itr = erase(itr, flags);
+          continue;
+        }
+
+        itr++;
+      }
+    });
 }
 
 void
@@ -34,6 +56,7 @@ ConnectionList::clear() {
     delete peer->m_ptr();
   }
   base_type::clear();
+  m_changeCounter++;
 
   m_disconnectQueue.clear();
 }
@@ -65,15 +88,17 @@ ConnectionList::insert(PeerInfo* peerInfo, int fd, Bitfield* bitfield, Encryptio
   peerConnection->initialize(m_download, peerInfo, fd, bitfield, encryptionInfo, extensions);
 
   if (peerConnection->file_descriptor() == -1) {
+    peerInfo->set_connection(NULL);
     delete peerConnection;
     return NULL;
   }
 
   base_type::push_back(peerConnection);
+  m_changeCounter++;
 
   m_download->info()->change_flags(DownloadInfo::flag_accepting_new_peers, size() < m_maxSize);
 
-  ::utils::slot_list_call(m_signalConnected, peerConnection);
+  utils::slot_list_call(m_signalConnected, peerConnection);
 
   return peerConnection;
 }
@@ -86,32 +111,48 @@ ConnectionList::erase(iterator pos, int flags) {
   if (flags & disconnect_delayed) {
     m_disconnectQueue.push_back((*pos)->id());
 
-    this_thread::scheduler()->update_wait_for(&m_download->delay_disconnect_peers(), 0us);
+    main_thread::replace_callback(m_download->callback_disconnect_peers(), [this] { disconnect_queued(); });
     return pos;
   }
 
   PeerConnectionBase* peerConnection = (*pos)->m_ptr();
+
+  auto info        = m_download->info();
+  bool downloading = info->is_active() && !info->is_meta_download() && !m_download->file_list()->is_done();
+  bool redial      = redial_wanted(flags, downloading, peerConnection->peer_info()->is_incoming(),
+                                   peerConnection->c_peer_chunks()->download_throttle()->rate()->total());
 
   // The connection must be erased from the list before the signal is
   // emited otherwise some listeners might do stuff with the
   // assumption that the connection will remain in the list.
   *pos = base_type::back();
   base_type::pop_back();
+  m_changeCounter++;
 
   m_download->info()->change_flags(DownloadInfo::flag_accepting_new_peers, size() < m_maxSize);
 
-  ::utils::slot_list_call(m_signalDisconnected, peerConnection);
+  utils::slot_list_call(m_signalDisconnected, peerConnection);
 
   // Before of after the signal?
   peerConnection->cleanup();
   peerConnection->mutable_peer_info()->set_connection(NULL);
 
-  m_download->peer_list()->disconnected(peerConnection->mutable_peer_info(), PeerList::disconnect_set_time);
+  m_download->peer_list()->disconnected(peerConnection->mutable_peer_info(),
+                                        PeerList::disconnect_set_time | (redial ? PeerList::disconnect_available : 0) |
+                                        ((flags & disconnect_idle) ? PeerList::disconnect_idle : 0));
 
   // Delete after the signal to ensure the address of 'v' doesn't get
   // allocated for a different PCB in the signal.
   delete peerConnection;
   return pos;
+}
+
+bool
+ConnectionList::redial_wanted(int flags, bool downloading, bool incoming, uint64_t received) {
+  if (!(flags & disconnect_available) || (flags & disconnect_unwanted))
+    return false;
+
+  return downloading && (!incoming || received != 0);
 }
 
 void
@@ -143,8 +184,10 @@ ConnectionList::erase_remaining(iterator pos, int flags) {
 
 void
 ConnectionList::erase_seeders() {
-  erase_remaining(std::partition(begin(), end(), [](Peer* p) { return p->c_ptr()->is_not_seeder(); }),
-                  disconnect_unwanted);
+  auto pos = std::partition(begin(), end(), [](Peer* p) { return p->c_ptr()->is_not_seeder(); });
+  m_changeCounter++;
+
+  erase_remaining(pos, disconnect_unwanted);
 }
 
 void
@@ -190,6 +233,7 @@ ConnectionList::find(const sockaddr* sa) {
 void
 ConnectionList::set_difference(AddressList* l) {
   std::sort(begin(), end(), connection_list_less());
+  m_changeCounter++;
 
   l->erase(std::set_difference(l->begin(), l->end(), begin(), end(), l->begin(), connection_list_less()),
            l->end());

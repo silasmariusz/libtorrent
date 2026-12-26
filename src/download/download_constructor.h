@@ -8,16 +8,16 @@
 namespace torrent {
 
 class Content;
-class DownloadWrapper;
+namespace download { class DownloadCore; }
 class Path;
 
 class DownloadConstructor {
 public:
-  void                initialize(Object& b);
+  void                initialize(Object& b, bool is_session);
 
   void                parse_tracker(const Object& b);
 
-  void                set_download(DownloadWrapper* d)         { m_download = d; }
+  void                set_download(download::DownloadCore* d) { m_download = d; }
 
 private:
   void                parse_name(const Object& b);
@@ -32,7 +32,7 @@ private:
 
   static Path         create_path(const Object::list_type& plist);
 
-  DownloadWrapper*    m_download{};
+  download::DownloadCore* m_download{};
 };
 
 } // namespace torrent

@@ -5,10 +5,11 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <ranges>
 
 #include "manager.h"
-#include "download/download_wrapper.h"
+#include "download/download_core.h"
 #include "torrent/download_info.h"
 #include "torrent/exceptions.h"
 #include "torrent/data/file.h"
@@ -62,9 +63,12 @@ any_of_shared_prefix(const std::vector<FileList::split_type>& split_list) {
 } // namespace
 
 void
-DownloadConstructor::initialize(Object& b) {
-  if (!b.has_key_map("info") && b.has_key_string("magnet-uri"))
+DownloadConstructor::initialize(Object& b, bool is_session) {
+  if (!b.has_key_map("info") && b.has_key_string("magnet-uri")) {
     parse_magnet_uri(b, b.get_key_string("magnet-uri"));
+  } else if (!is_session && b.get_key("info").has_key("meta_download")) {
+    throw input_error("External torrent has an internal meta-download marker.");
+  }
 
   if (b.has_key_value("creation date"))
     m_download->info()->set_creation_date(b.get_key_value("creation date"));
@@ -79,8 +83,18 @@ DownloadConstructor::initialize(Object& b) {
 
 void
 DownloadConstructor::parse_name(const Object& b) {
-  auto original_name  = b.get_key_string("name");
-  auto sanitized_name = sanitize_file_name(original_name, "dict-key \"name\"");
+  auto [original_name, sanitized_name] = [b]() {
+      if (runtime::client_config()->file_name_allow_legacy_utf8() && b.has_key_string("name.utf-8")) {
+        auto original_name  = b.get_key_string("name.utf-8");
+        auto sanitized_name = sanitize_file_name(original_name, "dict-key \"name.utf-8\"");
+        return std::make_pair(original_name, sanitized_name);
+
+      } else {
+        auto original_name  = b.get_key_string("name");
+        auto sanitized_name = sanitize_file_name(original_name, "dict-key \"name\"");
+        return std::make_pair(original_name, sanitized_name);
+      }
+  }();
 
   if (!Path::is_valid_component(sanitized_name))
     throw input_error("Bad torrent file, dict-key \"name\" contains invalid characters or is empty.");
@@ -115,6 +129,9 @@ DownloadConstructor::parse_info(const Object& b) {
     if (b.get_key_string("pieces").length() != HashString::size_data)
       throw input_error("Meta-download has invalid piece data.");
 
+    if (m_download->info()->name_sanitized() != utils::transform_to_hex_str(b.get_key_string("pieces")) + ".meta")
+      throw input_error("Meta-download has invalid name.");
+
     chunkSize = 1;
     parse_single_file(b, chunkSize);
 
@@ -133,7 +150,7 @@ DownloadConstructor::parse_info(const Object& b) {
   } else if (b.has_key("files")) {
     parse_multi_files(b.get_key("files"), chunkSize);
 
-    fileList->set_root_dir("./" + sanitize_file_name(m_download->info()->name().str(), "dict-key \"name\""));
+    fileList->set_root_dir("./" + sanitize_file_name(m_download->info()->name().str(), "dict-key \"name\" or \"name.utf-8\""));
 
   } else if (!m_download->info()->is_meta_download()) {
     throw input_error("Torrent must have either length or files entry.");
@@ -212,7 +229,7 @@ DownloadConstructor::parse_single_file(const Object& b, uint32_t chunkSize) {
   fileList->set_multi_file(false);
 
   Path path;
-  path.push_back_component(sanitize_file_name(b.get_key_string("name"), "dict-key \"name\""));
+  path.push_back_component(m_download->info()->name_sanitized());
 
   *fileList->front()->mutable_path() = path;
   fileList->update_paths(fileList->begin(), fileList->end());
@@ -231,10 +248,14 @@ DownloadConstructor::parse_multi_files(const Object& b, uint32_t chunk_size) {
   std::vector<FileList::split_type> split_list;
   split_list.reserve(object_list.size());
 
+  std::map<std::string, int> padding_paths;
+
   for (const auto& object : object_list) {
     Path path;
 
-    if (object.has_key_list("path"))
+    if (runtime::client_config()->file_name_allow_legacy_utf8() && object.has_key_list("path.utf-8"))
+      path = create_path(object.get_key_list("path.utf-8"));
+    else if (object.has_key_list("path"))
       path = create_path(object.get_key_list("path"));
 
     if (path.empty())
@@ -252,6 +273,15 @@ DownloadConstructor::parse_multi_files(const Object& b, uint32_t chunk_size) {
     if (object.has_key_string("attr")) {
       if (object.get_key_string("attr").find('p') != std::string::npos)
         attr_flags |= File::flag_attr_padding;
+    }
+
+    // Padding files are named by their length, so several can have the same path. They are never created, so any unused
+    // name will do.
+    if (attr_flags & File::flag_attr_padding) {
+      int count = ++padding_paths[path.as_string()];
+
+      if (count != 1)
+        path.back().reset(path.back().str() + "." + std::to_string(count));
     }
 
     split_list.emplace_back(length, path, attr_flags);
@@ -358,11 +388,12 @@ DownloadConstructor::parse_magnet_uri(Object& b, const std::string& uri) {
     raw_string tag(tagStart, pos - tagStart);
     pos++;
 
-    // hash may be base32 encoded (optional in BEP 0009 and common practice)
-    if (raw_bencode_equal_c_str(tag, "xt")) {
-      if (end - pos < 9 || std::memcmp(pos, "urn:btih:", 9) != 0)
-        throw input_error("Invalid magnet URI.");
+    // skip exact topics other than urn:btih, such as the urn:btmh a hybrid torrent adds
+    bool is_btih = raw_bencode_equal_c_str(tag, "xt") &&
+                   end - pos >= 9 && std::memcmp(pos, "urn:btih:", 9) == 0;
 
+    // hash may be base32 encoded (optional in BEP 0009 and common practice)
+    if (is_btih) {
       pos += 9;
 
       const char* nextPos = parse_base32_sha1(pos, end, hash);
@@ -399,7 +430,7 @@ DownloadConstructor::parse_magnet_uri(Object& b, const std::string& uri) {
       decoded.push_back(c);
     }
 
-    if (raw_bencode_equal_c_str(tag, "xt")) {
+    if (is_btih) {
       if (decoded.length() == torrent::HashString::size_data) {
         // url-encoded hash as per magnet URN specs
 

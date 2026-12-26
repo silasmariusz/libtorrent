@@ -22,11 +22,11 @@
 #include "manager.h"
 
 #define LT_LOG(log_fmt, ...)                                            \
-  lt_log_print_hash(LOG_TRACKER_REQUESTS, info().info_hash, "tracker_http", "%p : " log_fmt, static_cast<TrackerWorker*>(this), __VA_ARGS__);
+  lt_log_print_hash(LOG_TRACKER_REQUESTS, info().info_hash, "%p : tracker_http : " log_fmt, static_cast<TrackerWorker*>(this), __VA_ARGS__);
 
 #define LT_LOG_DUMP(log_dump_data, log_dump_size, log_fmt, ...)         \
   lt_log_print_hash_dump(LOG_TRACKER_DUMP, log_dump_data, log_dump_size, info().info_hash, \
-                         "tracker_http", "%p : " log_fmt, static_cast<TrackerWorker*>(this), __VA_ARGS__);
+                         "%p : tracker_http : " log_fmt, static_cast<TrackerWorker*>(this), __VA_ARGS__);
 
 namespace torrent {
 
@@ -152,6 +152,11 @@ TrackerHttp::update_requesting_state() {
     state().m_flags |= tracker::TrackerState::flag_requesting;
   else
     state().m_flags &= ~tracker::TrackerState::flag_requesting;
+
+  if (state().latest_event() == tracker::TrackerState::EVENT_STOPPED && m_data == nullptr)
+    state().m_flags |= tracker::TrackerState::flag_disownable;
+  else
+    state().m_flags &= ~tracker::TrackerState::flag_disownable;
 }
 
 void
@@ -213,19 +218,21 @@ TrackerHttp::send_scrape_unsafe() {
 
 bool
 TrackerHttp::send_next_family(bool scrape) {
-  m_current_family = m_next_family;
-  m_next_family    = AF_UNSPEC;
-
-  if (m_current_family == AF_UNSPEC)
+  if (m_next_family == AF_UNSPEC)
     return false;
-
-  auto state = lock_and_latest_event();
 
   // TODO: If stopped state, don't bother if the other protocol hasn't been confirmed to work. (add vars to track this)
 
-  if ((m_current_family == AF_INET && runtime::network_config()->is_block_ipv4()) ||
-      (m_current_family == AF_INET6 && runtime::network_config()->is_block_ipv6()))
+  if ((m_next_family == AF_INET && runtime::network_config()->is_block_ipv4()) ||
+      (m_next_family == AF_INET6 && runtime::network_config()->is_block_ipv6())) {
+    m_next_family = AF_UNSPEC;
     return false;
+  }
+
+  m_current_family = m_next_family;
+  m_next_family    = AF_UNSPEC;
+
+  auto state = lock_and_latest_event();
 
   if (scrape)
     send_scrape_unsafe();
@@ -430,11 +437,13 @@ TrackerHttp::receive_done() {
         msg.find("not registered") != std::string::npos ||
         msg.find("torrent cannot be found") != std::string::npos) {
 
+      set_warning_message_safe("");
       LT_LOG("tracker warning treated as failure : url:%s : %s", info().url.c_str(), msg.c_str());
       return receive_failed("Tracker warning: " + msg);
     }
 
     LT_LOG("tracker warning : url:%s : %s", info().url.c_str(), msg.c_str());
+    set_warning_message_safe(sanitize_message(msg));
   }
 
   if (state().latest_event() == tracker::TrackerState::EVENT_SCRAPE) {
@@ -442,6 +451,11 @@ TrackerHttp::receive_done() {
     process_scrape(b);
     return;
   }
+
+  // For non-scrapes we clear the warning message if empty.
+  // We don't for scrapes since they will often not have one.
+  if (!b.has_key_string("warning message"))
+    set_warning_message_safe("");
 
   process_success(b);
 
@@ -480,12 +494,16 @@ TrackerHttp::receive_failed(const std::string& msg) {
 
     LT_LOG("received scrape failure : url:%s : %s", info().url.c_str(), msg.c_str());
 
+    update_requesting_state();
+
     m_requested_scrape = false;
     m_slot_scrape_failure(msg);
     return;
   }
 
   if (send_next_family()) {
+    LT_LOG("received failure : first family : url:%s : %s", info().url.c_str(), msg.c_str());
+
     m_last_success       = false;
     m_last_error_message = msg;
     return;
@@ -531,6 +549,8 @@ TrackerHttp::process_failure(const Object& object) {
 
   if (object.has_key_value("downloaded"))
     state().m_scrape_downloaded = std::max<int64_t>(object.get_key_value("downloaded"), 0);
+
+  set_warning_message_unsafe("");
 }
 
 void

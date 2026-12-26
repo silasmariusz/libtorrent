@@ -16,36 +16,6 @@ namespace torrent {
 template<>
 const DhtMessage::key_list_type DhtMessage::base_type::keys;
 
-//
-// DhtTransactionPacket:
-//
-
-DhtTransactionPacket::DhtTransactionPacket(const sockaddr* s, const DhtMessage& d, unsigned int id, std::shared_ptr<DhtTransaction> t)
-  : m_socket_address(sa_copy(s)),
-    m_id(id),
-    m_transaction(std::move(t)) {
-
-  build_buffer(d);
-}
-
-DhtTransactionPacket::DhtTransactionPacket(const sockaddr* s, const DhtMessage& d)
-  : m_socket_address(sa_copy(s)),
-    m_id(-this_thread::cached_seconds().count()) {
-
-  build_buffer(d);
-}
-
-void
-DhtTransactionPacket::build_buffer(const DhtMessage& msg) {
-  char buffer[1500];  // If the message would exceed an Ethernet frame, something went very wrong.
-  object_buffer_t result = static_map_write_bencode_c(object_write_to_buffer, NULL, std::make_pair(buffer, buffer + sizeof(buffer)), msg);
-
-  m_length = result.second - buffer;
-  m_data   = std::make_unique<char[]>(m_length);
-
-  memcpy(m_data.get(), buffer, m_length);
-}
-
 DhtTransaction::DhtTransaction(int quick_timeout, int timeout, const HashString& id, const sockaddr* sa)
   : m_id(id),
     m_hasQuickTimeout(quick_timeout > 0),
@@ -54,39 +24,62 @@ DhtTransaction::DhtTransaction(int quick_timeout, int timeout, const HashString&
     m_quickTimeout(this_thread::cached_seconds().count() + quick_timeout) {
 }
 
-DhtTransaction::~DhtTransaction() {
-  if (m_packet != NULL)
-    m_packet->set_failed();
+DhtTransaction::~DhtTransaction() = default;
+
+// The upper 32 bits name the node's address, and the lower 32 bits hold its transaction ID.
+uint64_t
+dht_transaction_addr_key(const sockaddr* sa) {
+  if (sa_is_inet(sa))
+    return reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr;
+
+  if (!sa_is_inet6(sa))
+    throw internal_error("DhtTransaction::key() called with non-inet address.");
+
+  auto bytes = reinterpret_cast<const unsigned char*>(&reinterpret_cast<const sockaddr_in6*>(sa)->sin6_addr);
+  uint32_t hash = 2166136261u;
+
+  for (int i = 0; i < 16; i++)
+    hash = (hash ^ bytes[i]) * 16777619u;
+
+  // Zero stands for no address, see DhtServer::add_transaction().
+  return hash != 0 ? hash : 1;
 }
 
 DhtTransaction::key_type
 DhtTransaction::key(const sockaddr* sa, int id) {
-  if (sa_is_inet(sa))
-    return (static_cast<uint64_t>(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr) << 32) + id;
-  else if (sa_is_inet6(sa))
-    throw internal_error("DhtTransaction::key() called with inet6 address.");
-  else
-    throw internal_error("DhtTransaction::key() called with non-inet address.");
+  if (id < 0 || id > 0xffff)
+    throw internal_error("DhtTransaction::key() called with an out-of-range two-byte ID.");
+
+  char bytes[] = {static_cast<char>(id >> 8), static_cast<char>(id)};
+  return key(sa, bytes, sizeof(bytes));
+}
+
+DhtTransaction::key_type
+DhtTransaction::key(const sockaddr* sa, const char* id, size_t length) {
+  if (id == nullptr || length == 0 || length > 4)
+    throw internal_error("DhtTransaction::key() called with an invalid transaction ID.");
+
+  uint32_t value{};
+
+  for (size_t i = 0; i < length; ++i)
+    value = (value << 8) | static_cast<unsigned char>(id[i]);
+
+  return (dht_transaction_addr_key(sa) << 32) | value;
 }
 
 bool
 DhtTransaction::key_match(key_type key, const sockaddr* sa) {
-  if (sa_is_inet(sa))
-    return (key >> 32) == static_cast<uint64_t>(reinterpret_cast<const sockaddr_in*>(sa)->sin_addr.s_addr);
-  else if (sa_is_inet6(sa))
-    throw internal_error("DhtTransaction::key_match() called with inet6 address.");
-  else
-    throw internal_error("DhtTransaction::key_match() called with non-inet address.");
+  return (key >> 32) == dht_transaction_addr_key(sa);
 }
 
 //
 // DhtTransactionSearch:
 //
 
-DhtTransactionSearch::DhtTransactionSearch(int quick_timeout, int timeout, dht::DhtSearch::const_accessor& node)
+DhtTransactionSearch::DhtTransactionSearch(int quick_timeout, int timeout, std::shared_ptr<dht::DhtSearch> search, dht::DhtSearch::const_accessor& node)
   : DhtTransaction(quick_timeout, timeout, node.node()->id(), node.node()->address()),
     m_node(node),
-    m_search(node.search()) {
+    m_search(std::move(search)) {
 
   if (!m_hasQuickTimeout)
     m_search->m_concurrency++;
@@ -112,9 +105,6 @@ void
 DhtTransactionSearch::complete(bool success) {
   if (m_node == m_search->end())
     throw internal_error("DhtTransactionSearch::complete() called multiple times.");
-
-  if (m_node.search() != m_search)
-    throw internal_error("DhtTransactionSearch::complete() called for node from wrong search.");
 
   if (!m_hasQuickTimeout)
     m_search->m_concurrency--;

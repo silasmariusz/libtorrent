@@ -14,6 +14,8 @@ struct TestTrackerListWrapper;
 
 namespace torrent {
 
+namespace download { struct DownloadContext; }
+
 // The tracker list will contain a list of tracker, divided into subgroups.
 //
 // Each group must be randomized before we start.
@@ -49,19 +51,22 @@ public:
   TrackerList();
   ~TrackerList();
 
+  void                register_events(download::DownloadContext* context);
+
   bool                has_active() const;
   bool                has_active_not_dht() const;
   bool                has_active_not_dht_scrape_disownable() const;
   bool                has_active_not_scrape() const;
   bool                has_active_in_group(uint32_t group) const;
   bool                has_active_not_scrape_in_group(uint32_t group) const;
+  bool                has_in_use() const;
   bool                has_usable() const;
 
   void                clear();
   void                clear_stats();
 
   iterator            insert(const tracker::Tracker& tracker);
-  void                insert_url(unsigned int group, const std::string& url, bool extra_tracker = false);
+  bool                insert_url(unsigned int group, const std::string& url, bool extra_tracker = false);
 
   // TODO: Move these to controller / tracker.
 
@@ -110,7 +115,7 @@ public:
   auto&               slot_tracker_disabled()                 { return m_slot_tracker_disabled; }
 
 protected:
-  friend class DownloadWrapper;
+  friend class download::DownloadCore;
   friend struct ::TestTrackerListWrapper;
 
   void                set_info(DownloadInfo* info)            { m_info = info; }

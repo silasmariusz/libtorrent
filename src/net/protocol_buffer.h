@@ -27,6 +27,7 @@ public:
 
   void                set_end(size_type v)          { m_end = m_buffer + v; }
   void                set_end_itr(iterator itr)     { m_end = itr; }
+  void                set_end_ptr(char* ptr)        { m_end = reinterpret_cast<iterator>(ptr); }
   difference_type     move_end(difference_type v)   { m_end += v; return v; }
 
   uint8_t             read_8()                      { return *m_position++; }
@@ -46,12 +47,6 @@ public:
   template <typename Out>
   void                read_len(Out start, unsigned int len);
 
-  template <typename T>
-  inline T            read_int();
-
-  template <typename T>
-  inline T            peek_int();
-
   void                write_8(uint8_t v)            { *m_end++ = v; validate_end(); }
   void                write_16(uint16_t v);
   void                write_32(uint32_t v);
@@ -70,6 +65,10 @@ public:
   iterator            begin()                       { return m_buffer; }
   iterator            position()                    { return m_position; }
   iterator            end()                         { return m_end; }
+
+  char*               begin_ptr()                   { return reinterpret_cast<char*>(m_buffer); }
+  char*               position_ptr()                { return reinterpret_cast<char*>(m_position); }
+  char*               end_ptr()                     { return reinterpret_cast<char*>(m_end); }
 
   size_type           size_position() const         { return m_position - m_buffer; }
   size_type           size_end() const              { return m_end - m_buffer; }
@@ -104,6 +103,9 @@ private:
 template <uint16_t tmpl_size>
 inline bool
 ProtocolBuffer<tmpl_size>::consume(difference_type v) {
+  if (v < 0 || v > remaining())
+    throw internal_error("ProtocolBuffer::consume(...) called with an out of range length.");
+
   m_position += v;
 
   if (remaining())

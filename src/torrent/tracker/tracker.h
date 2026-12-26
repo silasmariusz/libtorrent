@@ -40,6 +40,9 @@ public:
 
   std::string         tracker_id() const;
 
+  std::string         error_message() const;
+  std::string         warning_message() const;
+
   void                enable();
   void                disable();
 
@@ -55,6 +58,7 @@ protected:
   friend class Manager;
   friend class TrackerControllerWrapper;
   friend class torrent::ThreadTracker;
+  friend class torrent::TrackerController;
   friend class torrent::TrackerList;
   friend class ::TrackerTest;
 
@@ -68,6 +72,8 @@ protected:
   void                close();
 
   void                clear_stats();
+
+  void                set_disownable();
 
 private:
   std::shared_ptr<torrent::TrackerWorker> m_worker;

@@ -6,6 +6,7 @@
 #include <functional>
 #include <random>
 
+#include "download/download_context.h"
 #include "net/address_list.h"
 #include "torrent/exceptions.h"
 #include "torrent/download_info.h"
@@ -20,7 +21,7 @@
 #include "tracker/tracker_udp.h"
 
 #define LT_LOG(log_fmt, ...)                                            \
-  lt_log_print_hash(LOG_TRACKER_EVENTS, info()->info_hash(), "tracker_list", log_fmt, __VA_ARGS__);
+  lt_log_print_hash(LOG_TRACKER_EVENTS, info()->info_hash(), "tracker_list : " log_fmt, __VA_ARGS__);
 
 namespace torrent {
 
@@ -36,6 +37,11 @@ TrackerList::~TrackerList() {
   m_slot_scrape_failed = nullptr;
   m_slot_tracker_enabled = nullptr;
   m_slot_tracker_disabled = nullptr;
+}
+
+void
+TrackerList::register_events(download::DownloadContext* context) {
+  context->do_cleanup.emplace_back([this] { clear(); });
 }
 
 bool
@@ -66,6 +72,11 @@ TrackerList::has_active_in_group(uint32_t group) const {
 bool
 TrackerList::has_active_not_scrape_in_group(uint32_t group) const {
   return std::any_of(begin_group(group), end_group(group), [](auto& tracker) { return tracker.is_requesting_not_scrape(); });
+}
+
+bool
+TrackerList::has_in_use() const {
+  return std::any_of(begin(), end(), [](auto& tracker) { return tracker.is_in_use(); });
 }
 
 bool
@@ -248,7 +259,7 @@ TrackerList::insert(const tracker::Tracker& tracker) {
 }
 
 // TODO: Use proper flags for insert options.
-void
+bool
 TrackerList::insert_url(unsigned int group, const std::string& url, bool extra_tracker) {
   int flags = tracker::TrackerState::flag_enabled;
 
@@ -284,13 +295,11 @@ TrackerList::insert_url(unsigned int group, const std::string& url, bool extra_t
   } else {
     LT_LOG("could find matching tracker protocol : url:%s", url.c_str());
 
-    if (extra_tracker)
-      throw torrent::input_error("could find matching tracker protocol (url:" + url + ")");
-
-    return;
+    return false;
   }
 
   insert(tracker::Tracker(std::move(worker)));
+  return true;
 }
 
 TrackerList::iterator
@@ -416,6 +425,7 @@ TrackerList::receive_success(tracker::Tracker tracker, AddressList* l) {
   {
     auto guard = tracker.get_worker()->lock_guard();
     tracker.get_worker()->state().add_success_request(this_thread::cached_seconds());
+    tracker.get_worker()->set_error_message_unsafe("");
 
     tracker.get_worker()->state().m_latest_sum_peers = l->size();
   }
@@ -436,8 +446,10 @@ void
 TrackerList::receive_failed(tracker::Tracker tracker, const std::string& msg) {
   assert(std::this_thread::get_id() == main_thread::thread_id());
 
+  auto sanitized_msg = TrackerWorker::sanitize_message(msg);
+
   LT_LOG("received failure : requester:%p group:%u url:%s msg:'%s'",
-         tracker.get_worker(), tracker.group(), tracker.url().c_str(), msg.c_str());
+         tracker.get_worker(), tracker.group(), tracker.url().c_str(), sanitized_msg.c_str());
 
   if (find(tracker) == end())
     throw internal_error("TrackerList::receive_failed(...) called but the iterator is invalid.");
@@ -447,10 +459,11 @@ TrackerList::receive_failed(tracker::Tracker tracker, const std::string& msg) {
 
     tracker.get_worker()->state().add_failed_request(this_thread::cached_seconds());
     tracker.get_worker()->state().m_latest_new_peers_delta = 0;
+    tracker.get_worker()->set_error_message_unsafe(sanitized_msg);
   }
 
   if (m_slot_failed)
-    m_slot_failed(tracker, msg);
+    m_slot_failed(tracker, sanitized_msg);
 }
 
 void
@@ -477,14 +490,16 @@ void
 TrackerList::receive_scrape_failed(tracker::Tracker tracker, const std::string& msg) {
   assert(std::this_thread::get_id() == main_thread::thread_id());
 
+  auto sanitized_msg = TrackerWorker::sanitize_message(msg);
+
   LT_LOG("received scrape failure : requester:%p group:%u url:%s msg:'%s'",
-         tracker.get_worker(), tracker.group(), tracker.url().c_str(), msg.c_str());
+         tracker.get_worker(), tracker.group(), tracker.url().c_str(), sanitized_msg.c_str());
 
   if (find(tracker) == end())
     throw internal_error("TrackerList::receive_scrape_failed(...) called but the iterator is invalid.");
 
   if (m_slot_scrape_failed)
-    m_slot_scrape_failed(tracker, msg);
+    m_slot_scrape_failed(tracker, sanitized_msg);
 }
 
 void

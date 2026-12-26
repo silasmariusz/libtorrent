@@ -12,14 +12,11 @@ namespace torrent {
 //
 // Doing it the slow and safe way, optimize this at some point.
 uint32_t
-download_data::calc_wanted_chunks() const {
+DownloadData::calc_wanted_chunks() const {
   if (m_completed_bitfield.is_all_set())
     return 0;
 
   priority_ranges wanted_ranges = priority_ranges::create_union(m_normal_priority, m_high_priority);
-
-  if (m_completed_bitfield.is_all_set())
-    return 0;
 
   // If we haven't allocated the bitfield yet, assume the worst case as it is for display reasons
   // only.
@@ -45,9 +42,9 @@ download_data::calc_wanted_chunks() const {
 }
 
 void
-download_data::verify_wanted_chunks(const char* where) const {
+DownloadData::verify_wanted_chunks(const char* where) const {
   if (m_wanted_chunks != calc_wanted_chunks())
-    throw internal_error("Invalid download_data::wanted_chunks() value in " + std::string(where) + ".");
+    throw internal_error("Invalid DownloadData::wanted_chunks() value in " + std::string(where) + ".");
 }
 
 } // namespace torrent

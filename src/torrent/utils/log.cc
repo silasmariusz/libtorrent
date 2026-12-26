@@ -60,8 +60,6 @@ static log_cache_list  log_cache;
 static log_child_list  log_children;
 static std::mutex      log_mutex;
 
-static const char log_level_char[] = { 'C', 'E', 'W', 'N', 'I', 'D' };
-
 // Removing logs always triggers a check if we got any un-used
 // log_output objects.
 
@@ -142,25 +140,25 @@ log_group::internal_print(const std::string& message) {
 }
 
 void
-log_group::internal_print(const HashString* hash, const char* subsystem, const void* dump_data, size_t dump_size, const char* fmt, ...) {
+log_group::internal_print(const HashString* hash, const char* fmt, ...) {
   va_list ap;
   const unsigned int buffer_size = 4096;
 
   char buffer[buffer_size];
   char* first = buffer;
 
-  if (subsystem != NULL) {
-    if (hash != NULL) {
-      first = utils::transform_to_hex(*hash, first, first + 40);
-      first += snprintf(first, 4096 - (first - buffer), "->%s: ", subsystem);
-    } else {
-      first += snprintf(first, 4096 - (first - buffer), "%s: ", subsystem);
-    }
+  if (hash != NULL) {
+    first = utils::transform_to_hex(*hash, first, first + 40);
+    *(first++) = ' ';
+    *(first++) = ':';
+    *(first++) = ' ';
   }
 
   va_start(ap, fmt);
-  int count = vsnprintf(first, 4096 - (first - buffer), fmt, ap);
-  first += std::min<unsigned int>(count, buffer_size - 1);
+
+  int count = std::max(0, vsnprintf(first, 4096 - (first - buffer), fmt, ap));
+  first += std::min<unsigned int>(count, buffer_size - (first - buffer) - 1);
+
   va_end(ap);
 
   if (count <= 0)
@@ -169,44 +167,53 @@ log_group::internal_print(const HashString* hash, const char* subsystem, const v
   auto lock = std::scoped_lock(log_mutex);
 
   std::for_each(m_first, m_last, [this, &buffer, first](const auto& elem) {
-    return elem(buffer, std::distance(buffer, first), std::distance(log_groups.begin(), this));
-  });
+      return elem(buffer, std::distance(buffer, first), std::distance(log_groups.begin(), this));
+    });
+}
+
+void
+log_group::internal_dump(const HashString* hash, const void* dump_data, size_t dump_size, const char* fmt, ...) {
+  va_list ap;
+  const unsigned int buffer_size = 4096;
+
+  char buffer[buffer_size];
+  char* first = buffer;
+
+  if (hash != NULL) {
+    first = utils::transform_to_hex(*hash, first, first + 40);
+    *(first++) = ' ';
+    *(first++) = ':';
+    *(first++) = ' ';
+  }
+
+  va_start(ap, fmt);
+
+  int count = std::max(0, vsnprintf(first, 4096 - (first - buffer), fmt, ap));
+  first += std::min<unsigned int>(count, buffer_size - (first - buffer) - 1);
+
+  va_end(ap);
+
+  if (count <= 0)
+    return;
+
+  auto lock = std::scoped_lock(log_mutex);
+
+  std::for_each(m_first, m_last, [this, &buffer, first](const auto& elem) {
+      return elem(buffer, std::distance(buffer, first), std::distance(log_groups.begin(), this));
+    });
+
   if (dump_data != NULL) {
     std::for_each(m_first, m_last, [dump_data, dump_size](const auto& log) {
-      return log(static_cast<const char*>(dump_data), dump_size, -1);
-    });
+        return log(static_cast<const char*>(dump_data), dump_size, -1);
+      });
   }
 }
 
-#define LOG_CASCADE(parent) LOG_CHILDREN_CASCADE(parent, parent)
 #define LOG_LINK(parent, child) log_children.emplace_back(parent, child)
-
-#define LOG_CHILDREN_CASCADE(parent, subgroup)                          \
-  log_children.emplace_back(parent + LOG_ERROR,    subgroup + LOG_CRITICAL); \
-  log_children.emplace_back(parent + LOG_WARN,     subgroup + LOG_ERROR); \
-  log_children.emplace_back(parent + LOG_NOTICE,   subgroup + LOG_WARN); \
-  log_children.emplace_back(parent + LOG_INFO,     subgroup + LOG_NOTICE); \
-  log_children.emplace_back(parent + LOG_DEBUG,    subgroup + LOG_INFO);
-
-#define LOG_CHILDREN_SUBGROUP(parent, subgroup)                         \
-  log_children.emplace_back(parent + LOG_CRITICAL, subgroup + LOG_CRITICAL); \
-  log_children.emplace_back(parent + LOG_ERROR,    subgroup + LOG_ERROR); \
-  log_children.emplace_back(parent + LOG_WARN,     subgroup + LOG_WARN);  \
-  log_children.emplace_back(parent + LOG_NOTICE,   subgroup + LOG_NOTICE); \
-  log_children.emplace_back(parent + LOG_INFO,     subgroup + LOG_INFO);  \
-  log_children.emplace_back(parent + LOG_DEBUG,    subgroup + LOG_DEBUG);
 
 void
 log_initialize() {
   auto lock = std::scoped_lock(log_mutex);
-
-  LOG_CASCADE(LOG_CRITICAL);
-
-  LOG_CASCADE(LOG_STORAGE_CRITICAL);
-  LOG_CASCADE(LOG_TORRENT_CRITICAL);
-
-  LOG_CHILDREN_CASCADE(LOG_CRITICAL, LOG_STORAGE_CRITICAL);
-  LOG_CHILDREN_CASCADE(LOG_CRITICAL, LOG_TORRENT_CRITICAL);
 
   LOG_LINK(LOG_CONNECTION, LOG_CONNECTION_BIND);
   LOG_LINK(LOG_CONNECTION, LOG_CONNECTION_FD);
@@ -344,10 +351,8 @@ log_file_write(const std::unique_ptr<std::ostream>& outfile, const char* data, s
   // Add group name, data, etc as flags.
 
   // Normal groups are nul-terminated strings.
-  if (group >= LOG_NON_CASCADING) {
+  if (group >= 0) {
     *outfile << this_thread::cached_seconds().count() << ' ' << data << '\n';
-  } else if (group >= 0) {
-    *outfile << this_thread::cached_seconds().count() << ' ' << log_level_char[group % 6] << ' ' << data << '\n';
   } else if (group == -1) {
     *outfile << "---DUMP---" << length << "---" << '\n';
 
@@ -366,10 +371,8 @@ log_gz_file_write(const std::shared_ptr<log_gz_output>& outfile, const char* dat
 
   // Normal groups are nul-terminated strings.
   if (group >= 0) {
-    int buffer_length = snprintf(buffer, 64,
-                                 (group >= LOG_NON_CASCADING) ? ("%" PRIi64 " ") : ("%" PRIi64 " %c "),
-                                 static_cast<int64_t>(this_thread::cached_seconds().count()),
-                                 log_level_char[group % 6]);
+    int buffer_length = snprintf(buffer, 64, "%" PRIi64 " ",
+                                 static_cast<int64_t>(this_thread::cached_seconds().count()));
 
     if (buffer_length > 0)
       gzwrite(outfile->gz_file.get(), buffer, buffer_length);

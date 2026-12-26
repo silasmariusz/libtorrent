@@ -2,7 +2,6 @@
 #define LIBTORRENT_COMMON_H
 
 #include <new>
-#include <atomic>
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
@@ -10,11 +9,6 @@
 #include <string>
 #include <thread>
 #include <torrent/system/common.h>
-
-struct sockaddr;
-struct sockaddr_in;
-struct sockaddr_in6;
-struct sockaddr_un;
 
 namespace torrent {
 
@@ -57,10 +51,8 @@ class ClientList;
 class ConnectionList;
 class ConnectionManager;
 class DhtRouter;
-class Download;
 class DownloadInfo;
-class DownloadMain;
-class DownloadWrapper;
+class DownloadProtocol;
 class FileList;
 class FileManager;
 class File;
@@ -86,6 +78,13 @@ class TrackerController;
 class TrackerList;
 class TransferList;
 
+namespace download {
+
+class Download;
+class DownloadCore;
+
+} // namespace download
+
 namespace net {
 
 class HttpGet;
@@ -97,6 +96,7 @@ class Resolver;
 namespace runtime {
 
 class ClientConfig;
+class DownloadManager;
 class NetworkConfig;
 class NetworkManager;
 class MemoryManager;

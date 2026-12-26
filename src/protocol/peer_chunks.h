@@ -6,6 +6,7 @@
 #include "net/throttle_node.h"
 #include "torrent/bitfield.h"
 #include "torrent/data/piece.h"
+#include "torrent/ext/linked_unordered_set.h"
 #include "torrent/rate.h"
 #include "torrent/system/scheduler.h"
 #include "utils/partial_queue.h"
@@ -16,7 +17,7 @@ class PeerInfo;
 
 class PeerChunks {
 public:
-  using piece_list_type = std::list<Piece>;
+  using piece_list_type = torrent::ext::linked_unordered_set<Piece>;
 
   bool                is_seeder() const             { return m_bitfield.is_all_set(); }
 

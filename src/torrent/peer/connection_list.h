@@ -12,8 +12,7 @@ namespace torrent {
 
 class AddressList;
 class Bitfield;
-class DownloadMain;
-class DownloadWrapper;
+class DownloadProtocol;
 class Peer;
 class PeerConnectionBase;
 class PeerInfo;
@@ -21,10 +20,15 @@ class ProtocolExtension;
 class EncryptionInfo;
 class HandshakeManager;
 
+namespace download {
+class DownloadCore;
+struct DownloadContext;
+}
+
 class LIBTORRENT_EXPORT ConnectionList : private std::vector<Peer*> {
 public:
-  friend class DownloadMain;
-  friend class DownloadWrapper;
+  friend class DownloadProtocol;
+  friend class download::DownloadCore;
   friend class HandshakeManager;
 
   using base_type        = std::vector<Peer*>;
@@ -53,13 +57,15 @@ public:
   using base_type::rbegin;
   using base_type::rend;
 
-  // Make sure any change here match PeerList's flags.
+  // Make sure any change here match PeerList's flags. Zero is not to be defined: it means no disconnect, as returned by
+  // PeerConnectionBase::receive_keepalive().
   static constexpr int disconnect_available = (1 << 0);
   static constexpr int disconnect_quick     = (1 << 1);
   static constexpr int disconnect_unwanted  = (1 << 2);
   static constexpr int disconnect_delayed   = (1 << 3);
+  static constexpr int disconnect_idle      = (1 << 4);
 
-  ConnectionList(DownloadMain* download);
+  ConnectionList(DownloadProtocol* download);
   ~ConnectionList() = default;
   ConnectionList(const ConnectionList&) = delete;
   ConnectionList& operator=(const ConnectionList&) = delete;
@@ -70,6 +76,12 @@ public:
   void                erase(PeerInfo* peerInfo, int flags);
 
   void                erase_remaining(iterator pos, int flags);
+
+  // Whether erase() puts a closed connection's peer back on the download's list to dial (PeerList::queue_redial
+  // then checks the peer itself): a close libtorrent did not choose (disconnect_available: the peer closed the
+  // connection, the socket failed or the peer went silent), while the download still downloads, and only a peer we
+  // dialled or one that sent us piece data. Pure: the tests drive it.
+  static bool         redial_wanted(int flags, bool downloading, bool incoming, uint64_t received);
   void                erase_seeders();
 
   iterator            find(const char* id);
@@ -79,6 +91,9 @@ public:
   void                set_min_size(size_type v);
 
   size_type           size() const                              { return base_type::size(); }
+
+  // Incremented whenever the contents or the order of the list change.
+  uint32_t            change_counter() const                    { return m_changeCounter; }
 
   size_type           max_size() const                          { return m_maxSize; }
   void                set_max_size(size_type v);
@@ -108,10 +123,14 @@ protected:
   void                disconnect_queued() LIBTORRENT_NO_EXPORT;
 
 private:
-  DownloadMain*       m_download;
+  void                register_events(download::DownloadContext* context);
+
+  DownloadProtocol*   m_download;
 
   size_type           m_minSize{50};
   size_type           m_maxSize{100};
+
+  uint32_t            m_changeCounter{0};
 
   signal_peer_type    m_signalConnected;
   signal_peer_type    m_signalDisconnected;

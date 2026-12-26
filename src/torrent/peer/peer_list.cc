@@ -6,6 +6,7 @@
 
 #include "manager.h"
 #include "download/available_list.h"
+#include "download/download_context.h"
 #include "torrent/download_info.h"
 #include "torrent/exceptions.h"
 #include "torrent/net/socket_address.h"
@@ -14,16 +15,35 @@
 #include "torrent/utils/log.h"
 
 #define LT_LOG_EVENTS(log_fmt, ...)                                     \
-  lt_log_print_info(LOG_PEER_LIST_EVENTS, m_info, "peer_list", log_fmt, __VA_ARGS__);
+  lt_log_print_info(LOG_PEER_LIST_EVENTS, m_info, "peer_list : " log_fmt, __VA_ARGS__);
 #define LT_LOG_ADDRESS(log_fmt, ...)                                    \
-  lt_log_print_info(LOG_PEER_LIST_ADDRESS, m_info, "peer_list", log_fmt, __VA_ARGS__);
+  lt_log_print_info(LOG_PEER_LIST_ADDRESS, m_info, "peer_list : " log_fmt, __VA_ARGS__);
 
 namespace torrent {
+
+namespace {
+
+// Addresses a remote peer list must never be able to point the client at.
+bool
+is_unroutable_peer(const sockaddr* sa) {
+  return sa_is_any(sa) || sa_is_broadcast(sa) || sa_is_loopback(sa) || sa_is_link_local(sa);
+}
+
+} // namespace
 
 ipv4_table PeerList::m_ipv4_table;
 
 PeerList::PeerList()
   : m_available_list(new AvailableList) {
+}
+
+PeerList::PeerList(download::DownloadContext* context, DownloadInfo* info)
+  : PeerList() {
+  set_info(info);
+  context->do_tick.emplace_back([this](uint32_t ticks) {
+      if (ticks % 120 == 0 && m_info->is_active())
+        cull_peers(cull_old | cull_keep_interesting);
+    });
 }
 
 PeerList::~PeerList() {
@@ -130,7 +150,8 @@ PeerList::insert_available(const void* al) {
     auto addr_str = sa_addr_str(&addr.sa);
     auto port = sa_port(&addr.sa);
 
-    if (!socket_address_key::is_comparable_sockaddr(&addr.sa) || port == 0) {
+    if (!socket_address_key::is_comparable_sockaddr(&addr.sa) || port == 0 ||
+        is_unroutable_peer(&addr.sa)) {
       invalid++;
       LT_LOG_ADDRESS("adding available address: skipped invalid : %s", sa_pretty_str(&addr.sa).c_str());
       continue;
@@ -202,9 +223,42 @@ PeerList::available_list_size() const {
   return m_available_list->size();
 }
 
+// The entry of an earlier connection from the address that is over, or range.second when the caller gets a new one.
+PeerList::iterator
+PeerList::find_disconnected(range_type range, const char* peer_id) {
+  if (peer_id != nullptr) {
+    auto itr = std::find_if(range.first, range.second, [peer_id](const auto& entry) {
+        return !entry.second->is_connected() && entry.second->id().equal_to(peer_id);
+      });
+
+    if (itr != range.second)
+      return itr;
+  }
+
+  // One that was banned may return with another id, so its entry stands for every id that is new.
+  auto itr = std::find_if(range.first, range.second, [peer_id](const auto& entry) {
+      return peer_id != nullptr && !entry.second->is_connected() && entry.second->failed_counter() != 0;
+    });
+
+  if (itr != range.second)
+    return itr;
+
+  // The address stands for the peer, but its idle drop is not held against another client.
+  auto now = static_cast<uint32_t>(this_thread::cached_seconds().count());
+
+  itr = std::find_if(range.first, range.second, [peer_id, now](const auto& entry) {
+      const auto& peer_info = entry.second;
+
+      return peer_id == nullptr || !peer_info->is_idle_dropped() ||
+             now - peer_info->last_connection() >= idle_refuse_seconds;
+    });
+
+  return itr != range.second && !itr->second->is_connected() ? itr : range.second;
+}
+
 // TODO: Rename connecting:
 PeerInfo*
-PeerList::connected(const sockaddr* sa, int flags) {
+PeerList::connected(const sockaddr* sa, int flags, const char* peer_id) {
   // TODO: Rewrite to use new socket address api after fixing bug.
 
   // TODO: Handle 4in6 addresses.
@@ -241,6 +295,7 @@ PeerList::connected(const sockaddr* sa, int flags) {
 
   PeerInfo* peer_info;
   range_type range = base_type::equal_range(sock_key);
+  auto       itr   = find_disconnected(range, peer_id);
 
   if (range.first == range.second) {
     // Create a new entry.
@@ -249,9 +304,21 @@ PeerList::connected(const sockaddr* sa, int flags) {
 
     base_type::insert(range.second, value_type(sock_key, peer_info));
 
-  } else if (!range.first->second->is_connected()) {
+  } else if (itr != range.second) {
     // Use an old entry.
-    peer_info = range.first->second.get();
+    peer_info = itr->second.get();
+
+    if (peer_info->is_idle_dropped()) {
+      auto since = static_cast<uint32_t>(this_thread::cached_seconds().count()) - peer_info->last_connection();
+
+      if (since < idle_refuse_seconds) {
+        LT_LOG_EVENTS("connecting peer rejected: dropped as idle %" PRIu32 " s ago : %s", since, sa_pretty_str(sa).c_str());
+        return nullptr;
+      }
+
+      peer_info->unset_flags(PeerInfo::flag_idle_dropped);
+    }
+
     peer_info->set_port(port);
 
   } else {
@@ -266,7 +333,7 @@ PeerList::connected(const sockaddr* sa, int flags) {
     //     range.first->second->socket_address()->port() != address->port())
     //   m_available_list->buffer()->push_back(*address);
 
-    LT_LOG_EVENTS("connecting peer rejected: already connected (buggy, fixme) : %s", sa_pretty_str(sa).c_str());
+    LT_LOG_EVENTS("connecting peer: another one has the address : %s", sa_pretty_str(sa).c_str());
 
     // TODO: Verify this works properly, possibly add a check/flag
     // that allows the handshake manager to notify peer list if the
@@ -335,24 +402,63 @@ PeerList::disconnected(iterator itr, int flags) {
   if (itr->second->transfer_counter() != 0) {
     // Currently we only log these as it only affects the culling of
     // peers.
-    LT_LOG_EVENTS("disconnected with non-zero transfer counter (%" PRIu32 ") for peer %40s",
+    LT_LOG_EVENTS("disconnected with non-zero transfer counter (%" PRIu32 ") for peer %40.40s",
                   itr->second->transfer_counter(), itr->second->id_hex());
   }
 
   itr->second->unset_flags(PeerInfo::flag_connected);
 
-  // Replace the socket address port with the listening port so that
-  // future outgoing connections will connect to the right port.
+  // The port the connection came from is no use to a dial; queue_redial() takes the listen port.
   itr->second->set_port(0);
 
   if (flags & disconnect_set_time)
     itr->second->set_last_connection(this_thread::cached_seconds().count());
 
-  if (flags & disconnect_available && itr->second->listen_port() != 0)
-    m_available_list->insert_unique(itr->second->socket_address());
+  if (flags & disconnect_idle) {
+    itr->second->set_last_connection(this_thread::cached_seconds().count());
+    itr->second->set_flags(PeerInfo::flag_idle_dropped);
+  }
+
+  if (flags & disconnect_available)
+    queue_redial(itr->second.get());
 
   // Do magic to get rid of unneeded entries.
   return ++itr;
+}
+
+void
+PeerList::queue_redial(PeerInfo* peer_info) {
+  auto now = static_cast<uint32_t>(this_thread::cached_seconds().count());
+
+  if (peer_info->listen_port() == 0 || peer_info->failed_counter() != 0 || peer_info->is_unwanted())
+    return;
+
+  if (peer_info->last_redial() != 0 && now - peer_info->last_redial() < redial_interval) {
+    LT_LOG_EVENTS("disconnected: not dialled again, dialled again %" PRIu32 " s ago : %s",
+                  now - peer_info->last_redial(), sa_pretty_str(peer_info->socket_address()).c_str());
+    return;
+  }
+
+  if (m_available_list->size() >= m_available_list->max_size())
+    return;
+
+  auto sa = sa_copy(peer_info->socket_address());
+  sa_set_port(sa.get(), peer_info->listen_port());
+
+  // Already on the list (a tracker named it before it dialled us) counts as queued: the dial still needs the
+  // handshake time cleared.
+  bool added = m_available_list->insert_unique(sa.get());
+
+  peer_info->set_last_redial(now);
+
+  // A dial within ten minutes of the last handshake would be refused by connect_filter_recent, and the address lost.
+  peer_info->set_last_handshake(0);
+
+  if (added) {
+    LT_LOG_EVENTS("disconnected: back on the list to dial : %s", sa_pretty_str(sa.get()).c_str());
+  } else {
+    LT_LOG_EVENTS("disconnected: already on the list to dial : %s", sa_pretty_str(sa.get()).c_str());
+  }
 }
 
 uint32_t
@@ -401,7 +507,22 @@ PeerList::insert_pex_list(const raw_string& pex_list) {
   l.parse_address_compact(pex_list);
   l.sort_and_unique();
 
-  LT_LOG_EVENTS("inserting pex list: %" PRIu32 " peers", l.size());
+  LT_LOG_EVENTS("inserting pex list: %zu peers", l.size());
+
+  return insert_available(&l);
+}
+
+uint32_t
+PeerList::insert_pex_list6(const raw_string& pex_list) {
+  if (pex_list.empty())
+    return 0;
+
+  AddressList l;
+
+  l.parse_address_compact_ipv6(pex_list);
+  l.sort_and_unique();
+
+  LT_LOG_EVENTS("inserting pex6 list: %zu peers", l.size());
 
   return insert_available(&l);
 }

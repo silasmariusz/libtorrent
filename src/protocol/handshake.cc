@@ -7,7 +7,7 @@
 #include <cstring>
 
 #include "manager.h"
-#include "download/download_main.h"
+#include "download/download_protocol.h"
 #include "net/throttle_list.h"
 #include "protocol/encryption_policy.h"
 #include "protocol/extensions.h"
@@ -91,8 +91,33 @@ Handshake::Handshake()
 Handshake::~Handshake() {
   assert(!m_task_timeout.is_scheduled());
   assert(!is_open());
+  assert(!m_download_counted);
 
   m_encryption.cleanup();
+}
+
+void
+Handshake::count_download() {
+  if (m_download == nullptr)
+    return;
+
+  if (m_download_counted)
+    throw internal_error("Handshake::count_download() called twice.");
+
+  m_download->info()->set_size_handshakes(m_download->info()->size_handshakes() + 1);
+  m_download_counted = true;
+}
+
+void
+Handshake::uncount_download() {
+  if (!m_download_counted)
+    return;
+
+  if (m_download->info()->size_handshakes() == 0)
+    throw internal_error("Handshake::uncount_download() count is zero.");
+
+  m_download->info()->set_size_handshakes(m_download->info()->size_handshakes() - 1);
+  m_download_counted = false;
 }
 
 void
@@ -128,7 +153,7 @@ Handshake::initialize_incoming(HandshakeManager* handshake_manager, int fd, cons
 }
 
 void
-Handshake::initialize_outgoing(HandshakeManager* handshake_manager, int fd, const sockaddr* sa, EncryptionPolicy policy, DownloadMain* d, PeerInfo* peerInfo) {
+Handshake::initialize_outgoing(HandshakeManager* handshake_manager, int fd, const sockaddr* sa, EncryptionPolicy policy, DownloadProtocol* d, PeerInfo* peerInfo) {
   set_manager(handshake_manager);
 
   m_download = d;
@@ -180,8 +205,7 @@ Handshake::destroy_connection(bool use_socket_manager) {
   auto fn = [this]() {
       this_thread::poll()->remove_and_close(this);
 
-      fd_close(file_descriptor());
-      reset_file_descriptor();
+      fd_close_and_clear(file_descriptor_ref());
     };
 
   try {
@@ -194,11 +218,7 @@ Handshake::destroy_connection(bool use_socket_manager) {
     if (is_polling())
       this_thread::poll()->remove_and_close(this);
 
-    if (is_open()) {
-      fd_close(file_descriptor());
-      reset_file_descriptor();
-    }
-
+    fd_close_and_clear_if_open(file_descriptor_ref());
     throw;
   }
 
@@ -364,6 +384,7 @@ Handshake::read_encryption_skey() {
 
   m_encryption.deobfuscate_hash(reinterpret_cast<char*>(m_readBuffer.position()));
   m_download = m_manager->download_info_obfuscated(reinterpret_cast<char*>(m_readBuffer.position()));
+  count_download();
   m_readBuffer.consume(20);
 
   validate_download();
@@ -542,6 +563,7 @@ Handshake::read_info() {
 
     } else {
       m_download = m_manager->download_info(reinterpret_cast<char*>(m_readBuffer.position()));
+      count_download();
     }
 
     validate_download();
@@ -1007,7 +1029,10 @@ Handshake::event_write() {
       if (m_encryption.policy().prefer_encrypted_handshake()) {
         prepare_key_plus_pad();
 
-        if (!m_encryption.policy().is_retrying() && m_encryption.policy().allow_plaintext_handshake())
+        // A plaintext handshake carries no RC4 stream, so there is no plaintext retry to arm when
+        // the stream is required to be encrypted.
+        if (!m_encryption.policy().is_retrying() && m_encryption.policy().allow_plaintext_handshake() &&
+            !m_encryption.policy().require_encrypted_stream())
           m_encryption.policy().set_retry_plaintext();
 
         m_state = READ_ENC_KEY;
@@ -1148,7 +1173,8 @@ Handshake::prepare_peer_info() {
     if (!m_incoming)
       throw internal_error("Handshake::prepare_peer_info() !m_incoming.");
 
-    m_peerInfo = m_download->peer_list()->connected(m_address.get(), PeerList::connect_incoming);
+    m_peerInfo = m_download->peer_list()->connected(m_address.get(), PeerList::connect_incoming,
+                                                      reinterpret_cast<const char*>(m_readBuffer.position()));
 
     if (m_peerInfo == nullptr)
       throw handshake_error(handshake_failed, e_handshake_no_peer_info);

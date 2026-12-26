@@ -3,23 +3,23 @@
 
 #include "peer_connection_base.h"
 
-#include "torrent/download.h"
+#include "torrent/download/download.h"
 
 namespace torrent {
 
 // Type-specific data.
-template<Download::ConnectionType type> struct PeerConnectionData;
+template<download::Download::ConnectionType type> struct PeerConnectionData;
 
-template<> struct PeerConnectionData<Download::CONNECTION_LEECH> { };
+template<> struct PeerConnectionData<download::Download::CONNECTION_LEECH> { };
 
-template<> struct PeerConnectionData<Download::CONNECTION_SEED> { };
+template<> struct PeerConnectionData<download::Download::CONNECTION_SEED> { };
 
-template<> struct PeerConnectionData<Download::CONNECTION_INITIAL_SEED> {
+template<> struct PeerConnectionData<download::Download::CONNECTION_INITIAL_SEED> {
   uint32_t lastIndex{~uint32_t{}};
   uint32_t bytesLeft;
 };
 
-template<Download::ConnectionType type>
+template<download::Download::ConnectionType type>
 class PeerConnection : public PeerConnectionBase {
 public:
   PeerConnection() = default;
@@ -27,7 +27,7 @@ public:
 
   void                initialize_custom() override;
   void                update_interested() override;
-  bool                receive_keepalive() override;
+  int                 receive_keepalive() override;
 
   void                event_read() override;
   void                event_write() override;
@@ -41,6 +41,7 @@ private:
 
   void                offer_chunk();
   bool                should_upload();
+  void                request_pieces_if_pending();
 
   inline void         fill_write_buffer();
 

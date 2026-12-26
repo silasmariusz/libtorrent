@@ -5,16 +5,19 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdlib>
+#include <optional>
 
+#include "download/download_protocol.h"
 #include "protocol/peer_connection_base.h"
+#include "torrent/download_info.h"
 #include "torrent/download/group_entry.h"
+#include "torrent/ext/limited_vector.h"
 #include "torrent/peer/connection_list.h"
 #include "torrent/peer/choke_status.h"
 #include "torrent/utils/log.h"
 
-// TODO: Add a different logging category.
-#define LT_LOG_THIS(log_fmt, ...)                                       \
-  lt_log_print_subsystem(LOG_TORRENT_INFO, "choke_queue", log_fmt, __VA_ARGS__);
+#define LT_LOG_DEBUG(log_fmt, ...)                          \
+  lt_log_print(LOG_TORRENT_DEBUG, "choke_queue : " log_fmt, __VA_ARGS__);
 
 namespace torrent {
 
@@ -51,10 +54,15 @@ choke_queue::~choke_queue() {
 
 inline uint32_t
 choke_queue::max_alternate() const {
-  if (m_currently_unchoked < 31)
-    return (m_currently_unchoked + 7) / 8;
+  return rotate_count(m_currently_unchoked);
+}
+
+uint32_t
+choke_queue::rotate_count(uint32_t slots) {
+  if (slots < 31)
+    return (slots + 7) / 8;
   else
-    return (m_currently_unchoked + 9) / 10;
+    return (slots + 9) / 10;
 }
 
 group_stats
@@ -89,8 +97,15 @@ choke_queue::prepare_weights(group_stats gs) {
 }
 
 group_stats
-choke_queue::retrieve_connections(group_stats gs, container_type* queued, container_type* unchoked) {
+choke_queue::retrieve_connections(group_stats gs, container_type* queued, container_type* unchoked, bool rotate) {
   for (auto entry : m_group_container) {
+    if (rotate) {
+      if (m_heuristics == HEURISTICS_DOWNLOAD_LEECH)
+        rotate_entry(entry);
+      else
+        rotate_upload_entry(entry);
+    }
+
     unsigned int min_slots = std::min(entry->min_slots(), entry->max_slots());
 
     lt_log_print(LOG_PEER_CHOKE_QUEUE, "Choke queue retrieve_connections; queued:%u unchoked:%u min_slots:%u max_slots:%u.",
@@ -161,10 +176,8 @@ choke_queue::balance() {
   if (!m_slotCanUnchoke)
     return;
 
-  LT_LOG_THIS("balancing queue: heuristics:%i currently_unchoked:%" PRIu32 " max_unchoked:%" PRIu32,
-              m_heuristics,
-              m_currently_unchoked,
-              m_maxUnchoked);
+  LT_LOG_DEBUG("balancing : heuristics:%i currently_unchoked:%" PRIu32 " max_unchoked:%" PRIu32,
+              m_heuristics, m_currently_unchoked, m_maxUnchoked);
 
   // Return if no balancing is needed. Don't return if is_unlimited()
   // as we might have just changed the value and have interested that
@@ -181,7 +194,7 @@ choke_queue::balance() {
   group_stats gs{};
 
   gs = prepare_weights(gs);
-  gs = retrieve_connections(gs, &queued, &unchoked);
+  gs = retrieve_connections(gs, &queued, &unchoked, false);
 
   if (gs.changed_unchoked != 0)
     m_slotUnchoke(gs.changed_unchoked);
@@ -215,7 +228,7 @@ choke_queue::balance() {
   if (result != 0)
     m_slotUnchoke(result);
 
-  LT_LOG_THIS("balanced queue: adjust:%i can_unchoke:%i queued:%zu unchoked:%zu result:%i",
+  LT_LOG_DEBUG("balanced : adjust:%i can_unchoke:%i queued:%zu unchoked:%zu result:%i",
                adjust, can_unchoke, queued.size(), unchoked.size(), result);
 }
 
@@ -239,6 +252,116 @@ choke_queue::balance_entry(group_entry* entry) {
   m_slotUnchoke(count);
 }
 
+// retrieve_connections() offers a torrent's queue only while it has a free slot, so once its download slots are all
+// held the first peers to unchoke it keep them, however little they send. prepare_weights() has just put the slowest
+// holders last: give the slots of those that held theirs for rotate_grace to the peers that have waited longest.
+uint32_t
+choke_queue::rotate_entry(group_entry* entry) {
+  if (entry->unchoked()->size() < entry->max_slots() || entry->queued()->empty())
+    return 0;
+
+  auto     now         = this_thread::cached_time();
+  auto     max         = std::min<uint32_t>(rotate_count(entry->max_slots()), entry->queued()->size());
+  uint32_t count       = 0;
+  uint64_t fastest_out = 0;
+
+  // A choke swaps the last holder into the place of the one taken out, and that one was already passed.
+  for (auto i = entry->unchoked()->size(); i-- != 0 && count < max;) {
+    auto pcb = (*entry->unchoked())[i].connection;
+
+    if (pcb->down_choke()->time_last_choke() + rotate_grace > now)
+      continue;
+
+    fastest_out = std::max(fastest_out, pcb->peer_chunks()->download_throttle()->rate()->rate());
+
+    m_slotConnection(pcb, true);
+    pcb->down_mutable().keep_interest();
+    count++;
+  }
+
+  if (count == 0)
+    return 0;
+
+  unchoke_longest_waiting(entry, count);
+
+  lt_log_print_info(LOG_TORRENT_EVENTS, entry->unchoked()->back().connection->download()->info(),
+                    "download : rotated download slots : %" PRIu32 " of %" PRIu32 " : fastest out %" PRIu64 " B/s : queued:%zu",
+                    count, entry->max_slots(), fastest_out, entry->queued()->size());
+
+  return count;
+}
+
+// Takes the slots of the slowest takers that send us nothing. The cycle's order is by what peers send us, so it does
+// not tell them apart on a seed.
+uint32_t
+choke_queue::rotate_upload_entry(group_entry* entry) {
+  if (entry->unchoked()->size() < entry->max_slots() || entry->queued()->empty())
+    return 0;
+
+  auto now        = this_thread::cached_time();
+  auto max_rotate = std::min<uint32_t>(rotate_count(entry->max_slots()), entry->queued()->size());
+
+  if (max_rotate == 0)
+    return 0;
+
+  auto slower = [](const auto& a, const auto& b) { return a.first < b.first; };
+
+  ext::limited_vector<std::pair<uint64_t, PeerConnectionBase*>, decltype(slower)> slowest(max_rotate, slower);
+
+  ext::copy_limited_if_optional(entry->unchoked()->begin(), entry->unchoked()->end(), slowest, [now](const value_type& holder) -> std::optional<decltype(slowest)::value_type> {
+    auto pcb = holder.connection;
+
+    if (pcb->up_choke()->time_last_choke() + rotate_grace > now)
+      return std::nullopt;
+
+    if (pcb->peer_chunks()->download_throttle()->rate()->rate() != 0)
+      return std::nullopt;
+
+    return std::pair{ pcb->peer_chunks()->upload_throttle()->rate()->rate(), pcb };
+  });
+
+  if (slowest.empty())
+    return 0;
+
+  // A choke moves its peer within the entry's lists, so the takers are chosen first.
+  for (auto& taker : slowest)
+    m_slotConnection(taker.second, true);
+
+  uint32_t count = slowest.size();
+
+  unchoke_longest_waiting(entry, count);
+
+  lt_log_print_info(LOG_TORRENT_EVENTS, entry->unchoked()->back().connection->download()->info(),
+                    "upload : rotated upload slots : %" PRIu32 " of %" PRIu32 " : slowest out %" PRIu64 " B/s : queued:%zu",
+                    count, entry->max_slots(), slowest.front().first, entry->queued()->size());
+
+  return count;
+}
+
+// Unchokes the count peers that waited longest, never unchoked first. The pick starts at a random place in the queue,
+// so among equal waits a late peer is not always last.
+void
+choke_queue::unchoke_longest_waiting(group_entry* entry, uint32_t count) {
+  auto older = [heuristics = m_heuristics](const value_type& a, const value_type& b) {
+    if (heuristics == HEURISTICS_DOWNLOAD_LEECH)
+      return a.connection->down_choke()->time_last_choke() < b.connection->down_choke()->time_last_choke();
+    else
+      return a.connection->up_choke()->time_last_choke() < b.connection->up_choke()->time_last_choke();
+  };
+
+  ext::limited_vector<weighted_connection, decltype(older)> oldest_peers(count, older);
+
+  auto&  queued = *entry->queued();
+  size_t start  = ::random() % queued.size();
+
+  ext::copy_limited(queued.begin() + start, queued.end(), oldest_peers);
+  ext::copy_limited(queued.begin(), queued.begin() + start, oldest_peers);
+
+  // An unchoke moves its peer out of the queue, so the list holds copies.
+  for (auto& peer : oldest_peers)
+    m_slotConnection(peer.connection, false);
+}
+
 int
 choke_queue::cycle(uint32_t quota) {
   // TODO: This should not use the old values, but rather the number
@@ -258,12 +381,12 @@ choke_queue::cycle(uint32_t quota) {
   group_stats gs{};
 
   gs = prepare_weights(gs);
-  gs = retrieve_connections(gs, &queued, &unchoked);
+  gs = retrieve_connections(gs, &queued, &unchoked, true);
 
   quota = std::min(quota, m_maxUnchoked);
   quota = quota - std::min(quota, gs.now_unchoked);
 
-  uint32_t adjust = (unchoked.size() < quota) ? (quota - unchoked.size()) : 0; 
+  uint32_t adjust = (unchoked.size() < quota) ? (quota - unchoked.size()) : 0;
   adjust = std::max(adjust, alternate);
   adjust = std::min(adjust, quota);
 
@@ -293,10 +416,12 @@ choke_queue::set_queued(PeerConnectionBase* pc, choke_status* base) {
   if (base->queued() || base->unchoked())
     return;
 
-  base->set_queued(true);
-
-  if (base->snubbed())
+  if (base->snubbed()) {
+    base->set_queued_snub(true);
     return;
+  }
+
+  base->set_queued(true);
 
   base->entry()->connection_queued(pc);
   modify_currently_queued(1);
@@ -312,13 +437,15 @@ choke_queue::set_queued(PeerConnectionBase* pc, choke_status* base) {
 
 void
 choke_queue::set_not_queued(PeerConnectionBase* pc, choke_status* base) {
+  if (base->snubbed()) {
+    base->set_queued_snub(false);
+    return;
+  }
+
   if (!base->queued())
     return;
 
   base->set_queued(false);
-
-  if (base->snubbed())
-    return;
 
   if (base->unchoked()) {
     m_slotConnection(pc, true);
@@ -347,6 +474,7 @@ choke_queue::set_snubbed(PeerConnectionBase* pc, choke_status* base) {
   base->entry()->connection_unqueued(pc);
   modify_currently_queued(-1);
 
+  base->set_queued_snub(true);
   base->set_queued(false);
 }
 
@@ -357,11 +485,14 @@ choke_queue::set_not_snubbed(PeerConnectionBase* pc, choke_status* base) {
 
   base->set_snubbed(false);
 
-  if (!base->queued())
+  if (!base->queued_snub())
     return;
 
   if (base->unchoked())
     throw internal_error("choke_queue::set_not_snubbed(...) base->unchoked().");
+
+  base->set_queued_snub(false);
+  base->set_queued(true);
 
   base->entry()->connection_queued(pc);
   modify_currently_queued(1);
@@ -393,12 +524,13 @@ choke_queue::disconnected(PeerConnectionBase* pc, choke_status* base) {
   }
 
   base->set_queued(false);
+  base->set_queued_snub(false);
 }
 
 // No need to do any choking as the next choke balancing will take
 // care of things.
 void
-choke_queue::move_connections(choke_queue* src, choke_queue* dest, [[maybe_unused]] DownloadMain* download, group_entry* base) {
+choke_queue::move_connections(choke_queue* src, choke_queue* dest, [[maybe_unused]] DownloadProtocol* download, group_entry* base) {
   if (src != NULL) {
     auto itr = std::find(src->m_group_container.begin(), src->m_group_container.end(), base);
 
@@ -459,7 +591,7 @@ choke_manager_allocate_slots(choke_queue::iterator first, choke_queue::iterator 
 
       if (weights[itr] == 0 || target[itr].first >= s)
         continue;
-      
+
       uint32_t u = std::min(s - target[itr].first, base * weights[itr]);
 
       unchoke -= u;
@@ -548,7 +680,7 @@ choke_queue::adjust_choke_range(iterator first, iterator last,
 
     if ((itr - 1)->first > order_size)
       throw internal_error("choke_queue::adjust_choke_range(...) itr->first > std::distance((itr - 1)->second, itr->second).");
-    
+
     (itr - 1)->first += std::min(skipped, order_remaining);
     skipped          -= std::min(skipped, order_remaining);
 
@@ -583,7 +715,7 @@ choke_queue::adjust_choke_range(iterator first, iterator last,
 
       lt_log_print(LOG_INSTRUMENTATION_CHOKE,
                    "%p %i %s %p %X %llu %llu",
-                   this, 
+                   this,
                    0, //lf->last_update(),
                    (const char*)"unchoke" + 2*is_choke,
                    itr_adjust->connection,
@@ -624,7 +756,7 @@ calculate_upload_choke(choke_queue::iterator first, choke_queue::iterator last) 
 static void
 calculate_upload_unchoke(choke_queue::iterator first, choke_queue::iterator last) {
   while (first != last) {
-    if (first->connection->is_down_local_unchoked()) {
+    if (first->connection->down().is_local_unchoked()) {
       uint32_t downloadRate = first->connection->peer_chunks()->download_throttle()->rate()->rate() / 16;
 
       // If the peer transmits at less than 1KB, we should consider it
@@ -702,8 +834,8 @@ calculate_choke_upload_leech_experimental(choke_queue::iterator first, choke_que
 static void
 calculate_unchoke_upload_leech_experimental(choke_queue::iterator first, choke_queue::iterator last) {
   while (first != last) {
-    // Consider checking for is_down_remote_unchoked().
-    if (first->connection->is_down_local_unchoked()) {
+    // Consider checking for down().is_unchoked().
+    if (first->connection->down().is_local_unchoked()) {
       int multiplier = 1 + 3 * first->connection->peer_info()->is_preferred();
 
       uint32_t download_rate = first->connection->peer_chunks()->download_throttle()->rate()->rate() / 64;
