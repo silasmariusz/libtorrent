@@ -46,6 +46,9 @@ PeerWriter::add_input(Input&& input) {
   if (m_state != STATE_IDLE)
     return false;
 
+  if (is_only_waiting_for_read())
+    return false;
+
   m_state = STATE_ACTIVE;
   return true;
 }
@@ -324,6 +327,21 @@ PeerWriter::is_block_read(Block& block) {
     block.read = nullptr;
 
   return block.read == nullptr;
+}
+
+// The thread would find nothing to send, so the read is asked to wake it instead.
+bool
+PeerWriter::is_only_waiting_for_read() {
+  if (!m_messages.empty())
+    return false;
+
+  if (m_blocks.empty())
+    return false;
+
+  if (is_block_read(m_blocks.front()))
+    return false;
+
+  return wait_for_read();
 }
 
 // Called when there was nothing to send. Returns false if the next block has been read since.

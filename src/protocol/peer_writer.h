@@ -91,7 +91,7 @@ public:
 
   // Called by the main thread:
 
-  // Returns true if the writer is to be woken.
+  // Returns true if the writer is to be woken. A finished read wakes it by itself.
   bool                add_input(Input&& input);
 
   Report              take_report();
@@ -140,6 +140,7 @@ private:
 
   void                gather();
   static bool         is_block_read(Block& block);
+  bool                is_only_waiting_for_read();
   bool                wait_for_read();
   bool                gather_range(const void* data, uint32_t length, uint32_t max_length);
   void                gather_block(Block& block, uint32_t& quota, uint32_t max_length);

@@ -474,6 +474,47 @@ TestPeerWriter::test_waits_for_read() {
   CPPUNIT_ASSERT(connection->received == expected);
 }
 
+// The thread that reads the block wakes the writer, there is nothing to do for it before that.
+void
+TestPeerWriter::test_not_woken_for_unread_block() {
+  torrent::system::ThreadPool read_pool("test-read", 1);
+
+  auto connection = connect();
+  auto input      = create_blocks(0, 1);
+  auto read       = create_read();
+
+  input.blocks.front().read = read;
+
+  CPPUNIT_ASSERT(!connection->writer->add_input(std::move(input)));
+  CPPUNIT_ASSERT(!connection->writer->add_input(create_blocks(1, 2)));
+
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+  CPPUNIT_ASSERT(receive(*connection, 2 * (PeerWriter::header_size + block_size)));
+  CPPUNIT_ASSERT(connection->received == sent_block(0) + sent_block(1));
+
+  CPPUNIT_ASSERT(poll_until_true([&] { return connection->returned.size() == 2; }));
+
+  // Messages don't wait for the block, and neither does one that has been read already.
+  input = create_blocks(2, 3);
+  input.blocks.front().read = create_read();
+
+  CPPUNIT_ASSERT(!connection->writer->add_input(std::move(input)));
+  CPPUNIT_ASSERT(connection->writer->add_input(create_messages("have")));
+
+  connection->pool->wake_event(connection->writer);
+  connection->received.clear();
+
+  CPPUNIT_ASSERT(receive(*connection, 4));
+  CPPUNIT_ASSERT(connection->received == "have");
+
+  auto other = connect();
+
+  input = create_blocks(3, 4);
+  input.blocks.front().read = read;
+
+  CPPUNIT_ASSERT(other->writer->add_input(std::move(input)));
+}
+
 void
 TestPeerWriter::test_blocks_returned_while_waiting_for_read() {
   torrent::system::ThreadPool read_pool("test-read", 1);
