@@ -28,6 +28,7 @@ class test_curl_get_range : public TestFixtureWithMainNetTrackerThread {
   CPPUNIT_TEST(test_paused_does_not_time_out);
   CPPUNIT_TEST(test_pauses_again);
   CPPUNIT_TEST(test_closes_while_paused);
+  CPPUNIT_TEST(test_follows_bind_address);
 
   CPPUNIT_TEST_SUITE_END();
 
@@ -41,6 +42,7 @@ public:
   void test_paused_does_not_time_out();
   void test_pauses_again();
   void test_closes_while_paused();
+  void test_follows_bind_address();
 };
 
 #endif

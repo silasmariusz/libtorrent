@@ -15,6 +15,7 @@
 #include "torrent/exceptions.h"
 #include "torrent/net/http_get.h"
 #include "torrent/net/http_stack.h"
+#include "torrent/runtime/network_config.h"
 #include "torrent/runtime/socket_manager.h"
 
 CPPUNIT_TEST_SUITE_NAMED_REGISTRATION(test_curl_get, "net");
@@ -327,4 +328,28 @@ test_curl_get_range::test_closes_while_paused() {
 
   CPPUNIT_ASSERT(*request.succeeded());
   CPPUNIT_ASSERT(request.received() == content.substr(0, 10));
+}
+
+// A request that asks for no family must not leave another way when the bind address is gone.
+void
+test_curl_get_range::test_follows_bind_address() {
+  auto content = numbered_content(1000);
+
+  LoopbackHttpServer server([&](auto& request) { return LoopbackHttpServer::range_answer(request, content); });
+
+  torrent::runtime::network_config()->set_bind_inet_address("127.0.0.2");
+
+  RangeRequest bound(m_main_thread.get(), server.url(), 0, 999);
+  bound.wait_until([&] { return bound.succeeded().has_value(); });
+
+  CPPUNIT_ASSERT(*bound.succeeded());
+  CPPUNIT_ASSERT_EQUAL(size_t(1), server.requests().size());
+
+  torrent::runtime::network_config()->set_bind_inet_address("192.0.2.1");
+
+  RangeRequest gone(m_main_thread.get(), server.url(), 0, 999);
+  gone.wait_until([&] { return gone.succeeded().has_value(); });
+
+  CPPUNIT_ASSERT(!*gone.succeeded());
+  CPPUNIT_ASSERT_EQUAL(size_t(1), server.requests().size());
 }

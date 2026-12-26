@@ -126,6 +126,7 @@ private:
 
   static size_t       receive_write(const char* data, size_t size, size_t nmemb, CurlGet* handle);
 
+  void                set_name_servers_unsafe();
   bool                prepare_resolve_unsafe(resolve_type current_resolve);
 
   bool                verify_status();

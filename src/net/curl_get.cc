@@ -9,6 +9,7 @@
 
 #include "net/curl_socket.h"
 #include "net/curl_stack.h"
+#include "net/udns_resolver.h"
 #include "torrent/exceptions.h"
 #include "torrent/net/socket_address.h"
 #include "torrent/runtime/network_config.h"
@@ -357,12 +358,21 @@ CurlGet::prepare_start_unsafe(CurlStack* stack) {
   if (m_initial_resolve == RESOLVE_NONE)
     throw torrent::internal_error("CurlGet::prepare_start_unsafe() called with m_initial_resolve set to RESOLVE_NONE.");
 
-  if (m_initial_resolve == RESOLVE_WHATEVER) {
-    lt_easy_setopt(m_handle, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_WHATEVER);
-    return true;
+  // A request without a family of its own follows the bind addresses and devices too, one family after the other.
+  if (m_initial_resolve == RESOLVE_WHATEVER && runtime::network_config()->is_bound()) {
+    bool prefer_ipv6  = runtime::network_config()->is_prefer_ipv6();
+    m_initial_resolve = prefer_ipv6 ? RESOLVE_IPV6 : RESOLVE_IPV4;
+    m_retry_resolve   = prefer_ipv6 ? RESOLVE_IPV4 : RESOLVE_IPV6;
   }
 
   try {
+    set_name_servers_unsafe();
+
+    if (m_initial_resolve == RESOLVE_WHATEVER) {
+      lt_easy_setopt(m_handle, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_WHATEVER);
+      return true;
+    }
+
     try {
       if (prepare_resolve_unsafe(m_initial_resolve))
         return true;
@@ -614,6 +624,45 @@ CurlGet::receive_write(const char* data, size_t size, size_t nmemb, CurlGet* han
   default:
     return 0;
   }
+}
+
+// The name servers the environment gives the resolver, asked from the bind addresses and through the bind device, as
+// UdnsResolver does. A libcurl without c-ares cannot do it, and its lookups must not leave another way.
+void
+CurlGet::set_name_servers_unsafe() {
+  auto servers = UdnsResolver::environment_name_servers();
+
+  if (servers.empty())
+    return;
+
+  auto config        = runtime::network_config();
+  auto inet_address  = config->bind_inet_address();
+  auto inet6_address = config->bind_inet6_address();
+  auto device        = config->bind_inet_device_name();
+
+  if (device.empty())
+    device = config->bind_inet6_device_name();
+
+  auto code = curl_easy_setopt(m_handle, CURLOPT_DNS_SERVERS, servers.c_str());
+
+  if (code == CURLE_UNKNOWN_OPTION || code == CURLE_NOT_BUILT_IN) {
+    if (config->is_bound())
+      throw torrent::input_error("The bind address needs a libcurl with c-ares when the environment names the name servers.");
+
+    return;
+  }
+
+  if (code != CURLE_OK)
+    throw torrent::input_error("Could not use the name servers of the environment: " + std::string(curl_easy_strerror(code)));
+
+  if (inet_address->sa_family != AF_UNSPEC)
+    lt_easy_setopt(m_handle, CURLOPT_DNS_LOCAL_IP4, sa_addr_str(inet_address.get()).c_str());
+
+  if (inet6_address->sa_family != AF_UNSPEC)
+    lt_easy_setopt(m_handle, CURLOPT_DNS_LOCAL_IP6, sa_addr_str(inet6_address.get()).c_str());
+
+  if (!device.empty())
+    lt_easy_setopt(m_handle, CURLOPT_DNS_INTERFACE, device.c_str());
 }
 
 bool

@@ -207,6 +207,15 @@ NetworkConfig::bind_udp_addresses_or_null() const {
   return bind_addresses_or_null_unsafe();
 }
 
+bool
+NetworkConfig::is_bound() const {
+  auto guard = lock_guard();
+
+  return
+    m_bind_inet_address->sa_family != AF_UNSPEC || !m_bind_inet_device_name.empty() ||
+    m_bind_inet6_address->sa_family != AF_UNSPEC || !m_bind_inet6_device_name.empty();
+}
+
 std::string
 NetworkConfig::bind_inet_device_name() const {
   auto guard = lock_guard();

@@ -38,6 +38,10 @@ public:
 
   void                flush();
 
+  // The name servers the environment names (NSCACHEIP or NAMESERVERS, as udns reads them), separated by commas. Empty
+  // when the system's resolver configuration is in use.
+  static std::string  environment_name_servers();
+
   void                event_read() override;
   void                event_write() override;
   void                event_error() override;
@@ -49,6 +53,9 @@ protected:
 
   bool                try_resolve_numeric(std::unique_ptr<UdnsQuery>& query);
 
+  bool                update_socket();
+  bool                replace_socket(const sockaddr* address, const std::string& device);
+
   void                process_timeouts();
 
   static void         process_partial_result_unsafe(query_map::iterator itr);
@@ -58,6 +65,8 @@ protected:
 
   system::Thread*     m_thread{};
   ::dns_ctx*          m_ctx{};
+
+  std::string         m_bound_to;
 
   system::SchedulerEntry m_task_timeout;
 

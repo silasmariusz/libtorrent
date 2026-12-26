@@ -73,6 +73,9 @@ public:
   address_device_both bind_tcp_addresses_or_null() const;
   address_device_both bind_udp_addresses_or_null() const;
 
+  // True when an address or a device is set for either family.
+  bool                is_bound() const;
+
   std::string         bind_inet_device_name() const;
   std::string         bind_inet6_device_name() const;
 

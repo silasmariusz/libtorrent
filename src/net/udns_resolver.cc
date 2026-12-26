@@ -3,16 +3,22 @@
 #include "net/udns_resolver.h"
 
 #include <cassert>
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
 #include <memory>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include "net/udns/udns.h"
 #include "torrent/common.h"
 #include "torrent/exceptions.h"
+#include "torrent/net/fd.h"
 #include "torrent/net/socket_address.h"
+#include "torrent/runtime/network_config.h"
 #include "torrent/system/poll.h"
 #include "torrent/utils/log.h"
 #include "torrent/system/thread.h"
@@ -138,6 +144,104 @@ UdnsResolver::cleanup() {
   reset_file_descriptor();
 }
 
+std::string
+UdnsResolver::environment_name_servers() {
+  const char* value = std::getenv("NSCACHEIP");
+
+  if (value == nullptr)
+    value = std::getenv("NAMESERVERS");
+
+  std::string servers;
+
+  if (value == nullptr)
+    return servers;
+
+  for (const char* itr = value; *itr != '\0'; ) {
+    auto length = std::strcspn(itr, " \t\r\n,;");
+
+    if (length != 0)
+      servers += (servers.empty() ? "" : ",") + std::string(itr, length);
+
+    itr += length + (itr[length] != '\0');
+  }
+
+  return servers;
+}
+
+// Name servers given in the environment are reached the way every other connection of ours is: from the bind address and
+// through the bind device. Those of the system's configuration are not, as they are often on the loopback interface.
+//
+// Returns false when the socket could not be bound, and nothing may be sent then: it would leave another way.
+bool
+UdnsResolver::update_socket() {
+  if (environment_name_servers().empty())
+    return true;
+
+  sockaddr_storage local{};
+  socklen_t        length = sizeof(local);
+
+  if (::getsockname(file_descriptor(), reinterpret_cast<sockaddr*>(&local), &length) == -1)
+    throw internal_error("UdnsResolver::update_socket() getsockname failed: " + std::string(std::strerror(errno)));
+
+  auto config  = runtime::network_config();
+  bool inet6   = local.ss_family == AF_INET6;
+  auto address = inet6 ? config->bind_inet6_address() : config->bind_inet_address();
+  auto device  = inet6 ? config->bind_inet6_device_name() : config->bind_inet_device_name();
+
+  if (address->sa_family == AF_UNSPEC && device.empty() && m_bound_to.empty())
+    return true;
+
+  auto bind_to = (address->sa_family != AF_UNSPEC ? sa_addr_str(address.get()) : std::string()) + "%" + device;
+
+  if (bind_to == m_bound_to)
+    return true;
+
+  if (!replace_socket(address->sa_family != AF_UNSPEC ? address.get() : nullptr, device)) {
+    LT_LOG("could not bind the socket : address:%s device:%s error:%s", sa_addr_str(address.get()).c_str(), device.c_str(), std::strerror(errno));
+    m_bound_to.clear();
+    return false;
+  }
+
+  LT_LOG("bound the socket : address:%s device:%s", sa_addr_str(address.get()).c_str(), device.c_str());
+  m_bound_to = bind_to;
+  return true;
+}
+
+// A socket that has sent cannot be bound any more, so a new one takes the place, and the number, of the one udns has.
+bool
+UdnsResolver::replace_socket(const sockaddr* address, const std::string& device) {
+  sockaddr_storage local{};
+  socklen_t        length = sizeof(local);
+
+  if (::getsockname(file_descriptor(), reinterpret_cast<sockaddr*>(&local), &length) == -1)
+    return false;
+
+  int fd = ::socket(local.ss_family, SOCK_DGRAM, IPPROTO_UDP);
+
+  if (fd == -1)
+    return false;
+
+  if ((!device.empty() && !fd_bind_to_device(fd, device.c_str(), local.ss_family)) ||
+      (address != nullptr && ::bind(fd, address, sa_length(address)) == -1) ||
+      ::fcntl(fd, F_SETFL, O_NONBLOCK) == -1) {
+    int error = errno;
+    ::close(fd);
+    errno = error;
+    return false;
+  }
+
+  this_thread::poll()->remove_and_close(this);
+
+  if (::dup2(fd, file_descriptor()) == -1)
+    throw internal_error("UdnsResolver::replace_socket() dup2 failed: " + std::string(std::strerror(errno)));
+
+  ::close(fd);
+  ::fcntl(file_descriptor(), F_SETFD, FD_CLOEXEC);
+
+  this_thread::poll()->open(this);
+  return true;
+}
+
 void
 UdnsResolver::resolve(void* requester, const std::string& hostname, int family, resolver_callback&& callback) {
   assert(std::this_thread::get_id() == m_thread->thread_id());
@@ -153,6 +257,16 @@ UdnsResolver::resolve(void* requester, const std::string& hostname, int family, 
 
   if (try_resolve_numeric(query))
     return;
+
+  if (!update_socket()) {
+    query->error_sin  = EAI_AGAIN;
+    query->error_sin6 = EAI_AGAIN;
+
+    auto lock = std::scoped_lock(m_mutex);
+
+    m_malformed_queries_unsafe.emplace(requester, std::move(query));
+    return;
+  }
 
   if (family == AF_INET || family == AF_UNSPEC) {
     query->a4_query = ::dns_submit_a4(m_ctx, hostname.c_str(), 0, UdnsResolverInternal::a4_callback_wrapper, query.get());
