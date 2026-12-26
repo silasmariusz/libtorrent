@@ -229,7 +229,9 @@ TestPeerWriter::connect(const torrent::EncryptionInfo& encryption) {
 
   connection->pool    = m_pool.get();
   connection->peer_fd = fds[1];
-  connection->writer  = std::make_shared<PeerWriter>(fds[0], encryption, [c = connection.get()] { c->take_report(); });
+  connection->writer  = std::make_shared<PeerWriter>(fds[0], encryption, [c = connection.get()]() {
+      c->take_report();
+    });
 
   CPPUNIT_ASSERT(m_pool->add_event(connection->writer));
 

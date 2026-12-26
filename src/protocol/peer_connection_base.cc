@@ -338,7 +338,9 @@ PeerConnectionBase::receive_download_choke(bool choke) {
 
 void
 PeerConnectionBase::create_writer() {
-  auto writer = std::make_shared<PeerWriter>(file_descriptor(), m_encryption, [this] { event_write(); });
+  auto writer = std::make_shared<PeerWriter>(file_descriptor(), m_encryption, [this]() {
+      event_write();
+    });
 
   if (!ThreadNet::thread_net()->peer_write_pool()->add_event(writer))
     return;
@@ -404,7 +406,9 @@ PeerConnectionBase::release_writer_blocks(PeerWriter::block_list& blocks) {
 void
 PeerConnectionBase::insert_write() {
   if (m_writer != nullptr)
-    main_thread::ensure_callback(m_callback_write, [this] { event_write(); });
+    main_thread::ensure_callback(m_callback_write, [this]() {
+        event_write();
+      });
   else
     this_thread::poll()->insert_write(this);
 }

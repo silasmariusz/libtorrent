@@ -334,7 +334,9 @@ PeerWriter::wait_for_read() {
 
   auto writer = std::static_pointer_cast<PeerWriter>(shared_from_this());
 
-  return m_blocks.front().read->call_when_read([writer] { writer->wake(); });
+  return m_blocks.front().read->call_when_read([writer]() {
+      writer->wake();
+    });
 }
 
 // Returns false if there wasn't room for all of it.

@@ -91,8 +91,12 @@ TestChunkReadTask::test_calls_when_read_without_the_main_thread() {
   auto             task  = std::make_shared<torrent::ChunkReadTask>(chunk.get(), 0, 100000, [] {});
 
   CPPUNIT_ASSERT(!task->is_read());
-  CPPUNIT_ASSERT(task->call_when_read([&] { first_calls++; }));
-  CPPUNIT_ASSERT(task->call_when_read([&] { second_calls++; }));
+  CPPUNIT_ASSERT(task->call_when_read([&]() {
+      first_calls++;
+    }));
+  CPPUNIT_ASSERT(task->call_when_read([&]() {
+      second_calls++;
+    }));
 
   CPPUNIT_ASSERT(read_pool.add_task(task));
   CPPUNIT_ASSERT(wait_for_true([&] { return second_calls == 1; }));
@@ -101,7 +105,9 @@ TestChunkReadTask::test_calls_when_read_without_the_main_thread() {
   CPPUNIT_ASSERT(task->is_read());
   CPPUNIT_ASSERT(!task->is_finished());
 
-  CPPUNIT_ASSERT(!task->call_when_read([&] { second_calls++; }));
+  CPPUNIT_ASSERT(!task->call_when_read([&]() {
+      second_calls++;
+    }));
 
   CPPUNIT_ASSERT(wait_for_true([&] { m_main_thread->test_poll_events_without_cached_time(); return task->is_finished(); }));
   CPPUNIT_ASSERT(first_calls == 0);
