@@ -235,13 +235,21 @@ PeerList::find_disconnected(range_type range, const char* peer_id) {
       return itr;
   }
 
-  // The address stands for the peer, as one that was banned may return with another id. Only the idle drop is not held
-  // against another client.
+  // One that was banned may return with another id, so its entry stands for every id that is new.
+  auto itr = std::find_if(range.first, range.second, [peer_id](const auto& entry) {
+      return peer_id != nullptr && !entry.second->is_connected() && entry.second->failed_counter() != 0;
+    });
+
+  if (itr != range.second)
+    return itr;
+
+  // The address stands for the peer, but its idle drop is not held against another client.
   auto now = static_cast<uint32_t>(this_thread::cached_seconds().count());
-  auto itr = std::find_if(range.first, range.second, [peer_id, now](const auto& entry) {
+
+  itr = std::find_if(range.first, range.second, [peer_id, now](const auto& entry) {
       const auto& peer_info = entry.second;
 
-      return peer_id == nullptr || !peer_info->is_idle_dropped() || peer_info->failed_counter() != 0 ||
+      return peer_id == nullptr || !peer_info->is_idle_dropped() ||
              now - peer_info->last_connection() >= idle_refuse_seconds;
     });
 

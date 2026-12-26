@@ -18,6 +18,7 @@ class test_idle_peers : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_plain_disconnect_not_refused);
   CPPUNIT_TEST(test_idle_drop_does_not_refuse_another_client);
   CPPUNIT_TEST(test_ban_holds_for_the_address);
+  CPPUNIT_TEST(test_ban_holds_beside_another_client);
   CPPUNIT_TEST(test_same_client_beside_a_connected_one);
   CPPUNIT_TEST(test_stall_steady_rate);
   CPPUNIT_TEST(test_stall_nothing_received);
@@ -45,6 +46,7 @@ public:
   void test_plain_disconnect_not_refused();
   void test_idle_drop_does_not_refuse_another_client();
   void test_ban_holds_for_the_address();
+  void test_ban_holds_beside_another_client();
   void test_same_client_beside_a_connected_one();
   void test_stall_steady_rate();
   void test_stall_nothing_received();

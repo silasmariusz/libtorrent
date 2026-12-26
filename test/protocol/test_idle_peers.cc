@@ -367,6 +367,31 @@ test_idle_peers::test_ban_holds_for_the_address() {
   CPPUNIT_ASSERT(call_in(list, address("198.18.1.1", 40003), third_id) == nullptr);
 }
 
+// Another client from the address is connected, or its entry stands before the banned one.
+void
+test_idle_peers::test_ban_holds_beside_another_client() {
+  torrent::DownloadInfo info;
+  peer_list             list;
+  list.set_info(&info);
+
+  auto first  = call_in(list, address("198.18.1.1", 40001), first_id);
+  auto second = call_in(list, address("198.18.1.1", 40002), second_id);
+
+  second->set_failed_counter(64);
+  list.disconnected(second, torrent::PeerList::disconnect_set_time);
+
+  CPPUNIT_ASSERT(call_in(list, address("198.18.1.1", 40003), third_id) == second);
+  list.disconnected(second, torrent::PeerList::disconnect_set_time);
+  list.disconnected(first, torrent::PeerList::disconnect_set_time);
+
+  CPPUNIT_ASSERT(call_in(list, address("198.18.1.1", 40004), second_id) == second);
+  list.disconnected(second, torrent::PeerList::disconnect_set_time);
+
+  // The one that did nothing wrong gets its own entry.
+  CPPUNIT_ASSERT(call_in(list, address("198.18.1.1", 40005), first_id) == first);
+  CPPUNIT_ASSERT_EQUAL(size_t{2}, list.size());
+}
+
 void
 test_idle_peers::test_same_client_beside_a_connected_one() {
   torrent::DownloadInfo info;
