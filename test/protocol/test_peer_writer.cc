@@ -515,6 +515,47 @@ TestPeerWriter::test_not_woken_for_unread_block() {
   CPPUNIT_ASSERT(other->writer->add_input(std::move(input)));
 }
 
+// Nothing calls a writer without quota, so the quota has to wake it or to find the read unfinished.
+void
+TestPeerWriter::test_quota_added_while_waiting_for_read() {
+  torrent::system::ThreadPool read_pool("test-read", 1);
+
+  PeerWriter::Input quota;
+  quota.quota = block_size;
+
+  auto connection = connect();
+  auto read       = create_read();
+  auto input      = create_blocks(0, 1);
+
+  input.quota = 0;
+  input.blocks.front().read = read;
+
+  CPPUNIT_ASSERT(!connection->writer->add_input(std::move(input)));
+  CPPUNIT_ASSERT(!connection->writer->add_input(std::move(quota)));
+
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+  CPPUNIT_ASSERT(receive(*connection, PeerWriter::header_size + block_size));
+
+  auto other = connect();
+
+  read  = create_read();
+  input = create_blocks(0, 1);
+  input.quota = 0;
+  input.blocks.front().read = read;
+
+  CPPUNIT_ASSERT(!other->writer->add_input(std::move(input)));
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+  CPPUNIT_ASSERT(wait_for_true([&] { return read->is_read(); }));
+
+  quota.quota = block_size;
+
+  CPPUNIT_ASSERT(other->writer->add_input(std::move(quota)));
+
+  other->pool->wake_event(other->writer);
+
+  CPPUNIT_ASSERT(receive(*other, PeerWriter::header_size + block_size));
+}
+
 void
 TestPeerWriter::test_blocks_returned_while_waiting_for_read() {
   torrent::system::ThreadPool read_pool("test-read", 1);
