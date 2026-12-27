@@ -139,12 +139,19 @@ ThreadPoolThread::call_events() {
 
   while (auto task = m_pool->next_task(this)) {
     task->run_task();
-    m_pool->finish_task(std::move(task));
+
+    if (task->should_finish())
+      m_pool->finish_task(std::move(task));
   }
 }
 
 PoolTask::~PoolTask() = default;
 PoolEvent::~PoolEvent() = default;
+
+bool
+PoolTask::should_finish() {
+  return true;
+}
 
 void
 PoolEvent::wake() {

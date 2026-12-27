@@ -39,17 +39,17 @@ UploadReader::Read::is_submitted() const {
 
 bool
 UploadReader::Read::is_finished() const {
-  return task == nullptr || task->is_finished();
+  return task == nullptr || task->is_read();
 }
 
 bool
 UploadReader::Read::is_needed() const {
-  return is_requested || (is_handed_over && !is_finished());
+  return is_requested || is_waited_for();
 }
 
 bool
 UploadReader::Read::is_waited_for() const {
-  return is_handed_over && task != nullptr && !task->is_read();
+  return is_handed_over && !is_finished();
 }
 
 UploadReader::~UploadReader() {
@@ -69,20 +69,12 @@ bool
 UploadReader::is_next_block_ready(const request_queue_type& requested_blocks) {
   auto* read = find_unfinished_read_of_next_block(requested_blocks);
 
-  if (read == nullptr) {
-    m_task_waited_for = nullptr;
-    return true;
-  }
-
-  m_task_waited_for = read->task;
-  return false;
+  return read == nullptr || !wait_for_read(*read);
 }
 
 bool
 UploadReader::can_hand_over_next_block(const request_queue_type& requested_blocks) {
   auto* read = find_unfinished_read_of_next_block(requested_blocks);
-
-  m_task_waited_for = nullptr;
 
   if (read == nullptr || read->is_handed_over)
     return true;
@@ -95,11 +87,7 @@ UploadReader::can_hand_over_next_block(const request_queue_type& requested_block
   // One of them may have been read since they were counted.
   auto itr = std::find_if(m_reads.begin(), m_reads.end(), is_waited_for);
 
-  if (itr == m_reads.end())
-    return true;
-
-  m_task_waited_for = itr->task;
-  return false;
+  return itr == m_reads.end() || !wait_for_read(*itr);
 }
 
 std::shared_ptr<ChunkReadTask>
@@ -113,9 +101,21 @@ UploadReader::hand_over_block(const Piece& block) {
   return read->task;
 }
 
+// Returns false if it has been read since it was looked at.
+bool
+UploadReader::wait_for_read(const Read& read) {
+  if (!read.task->finish_when_read())
+    return false;
+
+  m_task_waited_for = read.task;
+  return true;
+}
+
 // Returns null if the block can be sent.
 UploadReader::Read*
 UploadReader::find_unfinished_read_of_next_block(const request_queue_type& requested_blocks) {
+  m_task_waited_for = nullptr;
+
   const auto& next_block = requested_blocks.front();
 
   // As long as the peer is being sent the first of several reads, the ones after it keep the disk

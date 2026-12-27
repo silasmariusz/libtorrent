@@ -101,6 +101,7 @@ private:
 
   Read*               find_read(const Piece& block);
   Read*               find_unfinished_read_of_next_block(const request_queue_type& requested_blocks);
+  bool                wait_for_read(const Read& read);
 
   void                read_ahead(const request_queue_type& requested_blocks);
   bool                add_block(const Piece& block, bool is_next_block);

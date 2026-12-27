@@ -22,8 +22,11 @@ public:
 
   ChunkReadTask(Chunk* chunk, uint32_t position, uint32_t length, slot_void slot_finished);
 
-  // These may be called by any thread, they don't depend on the thread the pool belongs to having
-  // received the finished task.
+  // Returns false if it has been read. The task only finishes, and calls slot_finished, if this was
+  // called before, as most reads have nobody waiting for them in the thread the pool belongs to.
+  bool                finish_when_read();
+
+  // These may be called by any thread, they don't depend on the task being finished.
   bool                is_read();
 
   // Returns false if it has been read. The slot is otherwise called once, by the thread that reads,
@@ -33,6 +36,7 @@ public:
 protected:
   // The chunk may have been unmapped if the task was cancelled.
   void                run_task() override;
+  bool                should_finish() override;
   void                event_finished() override;
 
 private:
@@ -43,6 +47,7 @@ private:
 
   // Guarded by m_mutex.
   bool                                m_is_read{};
+  bool                                m_should_finish{};
   slot_void                           m_slot_read;
 };
 

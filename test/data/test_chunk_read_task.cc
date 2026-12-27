@@ -71,6 +71,7 @@ TestChunkReadTask::test_reads_file_into_memory() {
   auto position = file_part_size - 50000;
   auto task     = std::make_shared<torrent::ChunkReadTask>(chunk.get(), position, 100000, [&] { is_slot_called = true; });
 
+  CPPUNIT_ASSERT(task->finish_when_read());
   CPPUNIT_ASSERT(read_pool.add_task(task));
   CPPUNIT_ASSERT(wait_for_true([&] { return chunk->is_incore(position, 100000); }));
 
@@ -92,6 +93,7 @@ TestChunkReadTask::test_calls_when_read_without_the_main_thread() {
   auto             task  = std::make_shared<torrent::ChunkReadTask>(chunk.get(), 0, 100000, [] {});
 
   CPPUNIT_ASSERT(!task->is_read());
+  CPPUNIT_ASSERT(task->finish_when_read());
   CPPUNIT_ASSERT(task->call_when_read([&]() {
       first_calls++;
     }));
@@ -116,6 +118,35 @@ TestChunkReadTask::test_calls_when_read_without_the_main_thread() {
 }
 
 void
+TestChunkReadTask::test_only_finishes_if_waited_for() {
+  torrent::system::ThreadPool read_pool("test-read", 1);
+
+  int  quiet_calls{};
+  int  waited_for_calls{};
+  auto chunk      = create_chunk_of_two_files();
+  auto quiet      = std::make_shared<torrent::ChunkReadTask>(chunk.get(), 0, 1000, [&] { quiet_calls++; });
+  auto waited_for = std::make_shared<torrent::ChunkReadTask>(chunk.get(), 0, 1000, [&] { waited_for_calls++; });
+
+  CPPUNIT_ASSERT(waited_for->finish_when_read());
+
+  // The only thread reads them in this order.
+  CPPUNIT_ASSERT(read_pool.add_task(quiet));
+  CPPUNIT_ASSERT(read_pool.add_task(waited_for));
+
+  CPPUNIT_ASSERT(wait_for_true([&] { m_main_thread->test_poll_events_without_cached_time(); return waited_for->is_finished(); }));
+
+  CPPUNIT_ASSERT(waited_for_calls == 1);
+  CPPUNIT_ASSERT(quiet->is_read());
+  CPPUNIT_ASSERT(!quiet->is_finished());
+  CPPUNIT_ASSERT(quiet_calls == 0);
+
+  // It is too late to wait for it.
+  CPPUNIT_ASSERT(!quiet->finish_when_read());
+
+  read_pool.cancel_task(quiet);
+}
+
+void
 TestChunkReadTask::test_cancelled_task_does_not_call_slot() {
   torrent::system::ThreadPool read_pool("test-read", 1);
 
@@ -124,6 +155,7 @@ TestChunkReadTask::test_cancelled_task_does_not_call_slot() {
   auto chunk = create_chunk_of_two_files();
   auto task  = std::make_shared<torrent::ChunkReadTask>(chunk.get(), 0, 1000, [&] { is_slot_called = true; });
 
+  CPPUNIT_ASSERT(task->finish_when_read());
   CPPUNIT_ASSERT(read_pool.add_task(task));
 
   // Cancel after the read, before the main thread receives it.
@@ -151,6 +183,6 @@ TestChunkReadTask::test_chunk_unmapped_while_being_read() {
 
   CPPUNIT_ASSERT(wait_for_true([&] {
       m_main_thread->test_poll_events_without_cached_time();
-      return std::all_of(tasks.begin(), tasks.end(), [](auto& task) { return task->is_finished(); });
+      return std::all_of(tasks.begin(), tasks.end(), [](auto& task) { return task->is_read(); });
     }));
 }

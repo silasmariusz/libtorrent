@@ -12,6 +12,17 @@ ChunkReadTask::ChunkReadTask(Chunk* chunk, uint32_t position, uint32_t length, s
 }
 
 bool
+ChunkReadTask::finish_when_read() {
+  auto lock = std::scoped_lock(m_mutex);
+
+  if (m_is_read)
+    return false;
+
+  m_should_finish = true;
+  return true;
+}
+
+bool
 ChunkReadTask::is_read() {
   auto lock = std::scoped_lock(m_mutex);
 
@@ -45,6 +56,13 @@ ChunkReadTask::run_task() {
 
   if (slot)
     slot();
+}
+
+bool
+ChunkReadTask::should_finish() {
+  auto lock = std::scoped_lock(m_mutex);
+
+  return m_should_finish;
 }
 
 void

@@ -314,7 +314,7 @@ TestUploadReader::test_read_of_handed_over_block_is_kept() {
 
   CPPUNIT_ASSERT(wait_for_true([&] {
       m_main_thread->test_poll_events_without_cached_time();
-      return read->is_finished() && next_read->is_finished();
+      return read->is_read() && next_read->is_read();
     }));
 
   // The sender hasn't been told, it waits by itself.

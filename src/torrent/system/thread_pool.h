@@ -41,6 +41,10 @@ protected:
   // to itself.
   virtual void        run_task() = 0;
 
+  // Called in the same thread afterwards. The thread the pool belongs to isn't told of the task, which
+  // then never finishes, if this returns false.
+  virtual bool        should_finish();
+
   // Called in the thread the pool belongs to, unless the task was cancelled.
   virtual void        event_finished() = 0;
 
