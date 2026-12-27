@@ -106,7 +106,8 @@ public:
 
   // Called by the main thread:
 
-  // Returns true if the writer is to be woken, which it isn't for a block that is being read. The input may be empty but for the limits.
+  // Returns true if the writer is to be woken, which it isn't for a block that is being read. The
+  // input may be empty but for the limits.
   bool                add_input(Input&& input);
 
   Report              take_report();

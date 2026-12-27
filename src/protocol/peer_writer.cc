@@ -137,10 +137,10 @@ void
 PeerWriter::event_woken() {
   auto lock = std::unique_lock(m_mutex);
 
-  if (!is_polling()) {
-    if (m_state == STATE_FAILED)
-      return;
+  if (m_state == STATE_FAILED || m_state == STATE_STOPPED)
+    return;
 
+  if (!is_polling()) {
     lock.unlock();
 
     this_thread::poll()->open(this);
