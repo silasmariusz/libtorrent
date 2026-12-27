@@ -6,10 +6,12 @@
 #include <limits>
 #include <netinet/in.h>
 #include <random>
+#include <string>
 #include <sys/socket.h>
 #include <type_traits>
 #include <unistd.h>
 
+#include "torrent/exceptions.h"
 #include "torrent/net/socket_address.h"
 #include "torrent/runtime/network_config.h"
 #include "tracker/udp_router.h"
@@ -220,14 +222,22 @@ test_udp_router::test_missing_network_interface() {
     return;
   }
 
-  CPPUNIT_ASSERT_NO_THROW(router.connect(tracker.address, req.params()));
+  std::string thrown;
 
-  CPPUNIT_ASSERT_EQUAL(1, req.writes);
-  CPPUNIT_ASSERT_EQUAL(ENODEV, req.error);
+  try {
+    router.connect(tracker.address, req.params());
+  } catch (const torrent::internal_error& e) {
+    thrown = e.what();
+  }
 
   // It must not be left waiting for a socket that remains writable.
-  CPPUNIT_ASSERT(!router.has_connection_id(req.id));
+  bool is_waiting = router.has_connection_id(req.id);
 
   router.close();
+
+  CPPUNIT_ASSERT_EQUAL(std::string(), thrown);
+  CPPUNIT_ASSERT_EQUAL(1, req.writes);
+  CPPUNIT_ASSERT_EQUAL(ENODEV, req.error);
+  CPPUNIT_ASSERT(!is_waiting);
 #endif
 }
