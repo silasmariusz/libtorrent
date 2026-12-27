@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <sys/socket.h>
+#include <utility>
 
 #include "torrent/exceptions.h"
 #include "torrent/net/fd.h"
@@ -50,7 +51,9 @@ PeerWriter::add_input(Input&& input) {
     return false;
 
   // More may have been sent since the last report, which is then to be made now.
-  if (is_input_empty && !(has_report() && should_report_at_once()))
+  bool is_report_due = has_report() && should_report_at_once();
+
+  if (!is_report_due && (is_input_empty || is_only_waiting_for_read()))
     return false;
 
   m_state = STATE_ACTIVE;
@@ -132,9 +135,9 @@ PeerWriter::stop() {
 
 void
 PeerWriter::event_woken() {
-  if (!is_polling()) {
-    auto lock = std::unique_lock(m_mutex);
+  auto lock = std::unique_lock(m_mutex);
 
+  if (!is_polling()) {
     if (m_state == STATE_FAILED)
       return;
 
@@ -142,9 +145,12 @@ PeerWriter::event_woken() {
 
     this_thread::poll()->open(this);
     this_thread::poll()->insert_write_edge(this);
+
+    lock.lock();
+    m_is_open = true;
   }
 
-  write_queued();
+  write_queued(std::move(lock), max_turn_length);
 }
 
 void
@@ -169,15 +175,16 @@ PeerWriter::event_read() {
 
 void
 PeerWriter::event_write() {
-  {
-    auto lock = std::scoped_lock(m_mutex);
+  auto lock = std::unique_lock(m_mutex);
 
-    // The first event comes without the socket having been full.
-    if (m_state != STATE_BLOCKED)
-      return;
+  // The first event comes without the socket having been full. Another thread that is writing might
+  // have found it full just before this.
+  if (m_state != STATE_BLOCKED) {
+    m_has_missed_event = m_is_writing;
+    return;
   }
 
-  write_queued();
+  write_queued(std::move(lock), max_turn_length);
 }
 
 void
@@ -191,28 +198,39 @@ PeerWriter::event_error() {
     }
   }
 
-  leave_poll();
+  this_thread::poll()->remove_and_close(this);
   report();
 }
 
+// The other states either have the thread of the pool look at the block, or nothing is to be sent.
 void
-PeerWriter::leave_poll() {
-  this_thread::poll()->remove_and_close(this);
+PeerWriter::write_read_block() {
+  auto lock = std::unique_lock(m_mutex);
+
+  if (m_state != STATE_IDLE)
+    return;
+
+  // The socket has to be in the poll before it is found to be full.
+  if (!m_is_open) {
+    lock.unlock();
+    wake();
+    return;
+  }
+
+  write_queued(std::move(lock), max_turn_length_of_reader);
 }
 
 void
-PeerWriter::write_queued() {
+PeerWriter::write_queued(std::unique_lock<std::mutex> lock, uint32_t max_length) {
   uint32_t written{};
 
-  auto lock = std::unique_lock(m_mutex);
-
-  if (m_state == STATE_FAILED || m_state == STATE_STOPPED)
+  if (m_is_writing || m_state == STATE_FAILED || m_state == STATE_STOPPED)
     return;
 
   m_state      = STATE_ACTIVE;
   m_is_writing = true;
 
-  while (m_state == STATE_ACTIVE && written < max_turn_length) {
+  while (m_state == STATE_ACTIVE && written < max_length) {
     if (m_crypt_position == m_crypt_end) {
       gather();
 
@@ -261,10 +279,13 @@ PeerWriter::write_queued() {
     if (!m_encryption.is_encrypted())
       consume(0);
 
-    if (m_state == STATE_STOPPED)
+    if (m_state != STATE_ACTIVE)
       break;
 
     if (result < 0 && (error == EAGAIN || error == EWOULDBLOCK)) {
+      if (std::exchange(m_has_missed_event, false))
+        continue;
+
       m_state = STATE_BLOCKED;
       break;
     }
@@ -285,9 +306,7 @@ PeerWriter::write_queued() {
   if (state == STATE_STOPPED)
     return;
 
-  if (state == STATE_FAILED)
-    leave_poll();
-
+  // The socket leaves the poll when the connection, which is told of the failure, removes this.
   if (state == STATE_ACTIVE)
     wake();
 
@@ -345,7 +364,17 @@ PeerWriter::is_block_read(Block& block) {
   return block.read == nullptr;
 }
 
-// Called when there was nothing to send. Returns false if the next block has been read since.
+// The thread would find nothing to send.
+bool
+PeerWriter::is_only_waiting_for_read() {
+  return
+    m_messages.empty() &&
+    !m_blocks.empty() &&
+    !is_block_read(m_blocks.front()) &&
+    wait_for_read();
+}
+
+// Called when there is nothing to send. Returns false if the next block has been read since.
 bool
 PeerWriter::wait_for_read() {
   if (m_quota == 0 || m_blocks.empty() || m_blocks.front().read == nullptr)
@@ -354,7 +383,7 @@ PeerWriter::wait_for_read() {
   auto writer = std::static_pointer_cast<PeerWriter>(shared_from_this());
 
   return m_blocks.front().read->call_when_read([writer]() {
-      writer->wake();
+      writer->write_read_block();
     });
 }
 

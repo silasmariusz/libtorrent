@@ -3,9 +3,11 @@
 #include "test_peer_writer.h"
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <csignal>
 #include <fcntl.h>
+#include <mutex>
 #include <string>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -83,6 +85,21 @@ create_blocks(uint32_t first, uint32_t last) {
 struct WriterRule : public torrent::PeerConnectionBase {
   using PeerConnectionBase::is_writer_worthwhile;
   using PeerConnectionBase::min_rate_for_writer;
+};
+
+// Keeps a thread of a pool busy for as long as the mutex is locked.
+class WaitingTask : public torrent::system::PoolTask {
+public:
+  WaitingTask(std::mutex& mutex) : m_mutex(mutex) {}
+
+  std::atomic<bool>   is_running{};
+
+protected:
+  void                run_task() override       { is_running = true; auto lock = std::scoped_lock(m_mutex); }
+  void                event_finished() override {}
+
+private:
+  std::mutex&         m_mutex;
 };
 
 // Nothing is read before the task is added to a pool.
@@ -536,6 +553,102 @@ TestPeerWriter::test_waits_for_read() {
 
   // The main thread has no part in this.
   CPPUNIT_ASSERT(wait_for_true([&] { connection->read_all(); return connection->received.size() >= expected.size(); }));
+  CPPUNIT_ASSERT(connection->received == expected);
+}
+
+// There is nothing to do for the thread of the pool before the block is read.
+void
+TestPeerWriter::test_not_woken_for_unread_block() {
+  torrent::system::ThreadPool read_pool("test-read", 1);
+
+  auto connection = connect();
+  auto input      = create_blocks(0, 1);
+  auto read       = create_read();
+
+  input.blocks.front().read = read;
+
+  CPPUNIT_ASSERT(!connection->writer->add_input(std::move(input)));
+  CPPUNIT_ASSERT(!connection->writer->add_input(create_blocks(1, 2)));
+
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+  CPPUNIT_ASSERT(receive(*connection, 2 * (PeerWriter::header_size + block_size)));
+  CPPUNIT_ASSERT(connection->received == sent_block(0) + sent_block(1));
+
+  CPPUNIT_ASSERT(poll_until_true([&] { return connection->returned.size() == 2; }));
+
+  // Messages don't wait for the block, and neither does one that has been read already.
+  input = create_blocks(2, 3);
+  input.blocks.front().read = create_read();
+
+  CPPUNIT_ASSERT(!connection->writer->add_input(std::move(input)));
+  CPPUNIT_ASSERT(connection->writer->add_input(create_messages("have")));
+
+  connection->pool->wake_event(connection->writer);
+  connection->received.clear();
+
+  CPPUNIT_ASSERT(receive(*connection, 4));
+  CPPUNIT_ASSERT(connection->received == "have");
+
+  auto other = connect();
+
+  input = create_blocks(3, 4);
+  input.blocks.front().read = read;
+
+  CPPUNIT_ASSERT(other->writer->add_input(std::move(input)));
+}
+
+// The thread of the pool has no part in sending a block that it would have to be woken for.
+void
+TestPeerWriter::test_sent_by_thread_that_reads() {
+  torrent::system::ThreadPool read_pool("test-read", 1);
+
+  m_pool = std::make_unique<torrent::system::ThreadPool>("test-write", 1);
+
+  auto connection = connect();
+
+  // The socket is in the poll once this was sent.
+  connection->add(create_messages("message"));
+  CPPUNIT_ASSERT(receive(*connection, 7));
+  usleep(20 * 1000);
+
+  std::mutex mutex;
+  auto       lock = std::unique_lock(mutex);
+  auto       task = std::make_shared<WaitingTask>(mutex);
+
+  CPPUNIT_ASSERT(m_pool->add_task(task));
+  CPPUNIT_ASSERT(wait_for_true([&] { return task->is_running.load(); }));
+
+  auto input = create_blocks(0, 1);
+  auto read  = create_read();
+
+  input.blocks.front().read = read;
+  connection->add(std::move(input));
+
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+
+  auto expected = "message" + sent_block(0);
+
+  CPPUNIT_ASSERT(receive(*connection, expected.size()));
+  CPPUNIT_ASSERT(connection->received == expected);
+  CPPUNIT_ASSERT(poll_until_true([&] { return connection->returned.size() == 1; }));
+
+  // More than fits in the socket, or is sent by the thread that reads. The other goes on with it.
+  input = create_blocks(0, 64);
+  read  = create_read();
+
+  for (auto& block : input.blocks)
+    block.read = read;
+
+  connection->add(std::move(input));
+  CPPUNIT_ASSERT(read_pool.add_task(read));
+
+  usleep(20 * 1000);
+  lock.unlock();
+
+  for (uint32_t i = 0; i < 64; i++)
+    expected += sent_block(i);
+
+  CPPUNIT_ASSERT(receive(*connection, expected.size()));
   CPPUNIT_ASSERT(connection->received == expected);
 }
 

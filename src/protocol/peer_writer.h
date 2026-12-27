@@ -4,8 +4,8 @@
 // what is to be sent: protocol messages, blocks and the quota for them. Messages are sent ahead of
 // the blocks that haven't been started.
 //
-// A block may be handed over while it is being read from the disk. The thread that reads it wakes the
-// writer, so that it doesn't have to wait for the main thread.
+// A block may be handed over while it is being read from the disk. The thread that reads it then sends
+// it too if the writer has nothing else to do, so that no other thread has to be woken for the block.
 //
 // What was sent is reported at once only if the connection has asked for it, which it does when it
 // holds back something that is to be sent next. The report otherwise comes along with the next input.
@@ -106,7 +106,7 @@ public:
 
   // Called by the main thread:
 
-  // Returns true if the writer is to be woken. The input may be empty but for the limits.
+  // Returns true if the writer is to be woken, which it isn't for a block that is being read. The input may be empty but for the limits.
   bool                add_input(Input&& input);
 
   Report              take_report();
@@ -144,12 +144,20 @@ private:
 
   // The connections of a thread take turns.
   static constexpr uint32_t max_turn_length    = 1 << 20;
+
+  // Others wait for the disk, so the thread that reads leaves the rest to the one of the pool.
+  static constexpr uint32_t max_turn_length_of_reader = 128 << 10;
+
   static constexpr uint32_t max_write_length   = 256 << 10;
   static constexpr uint32_t crypt_buffer_size  = 64 << 10;
   static constexpr size_t   max_iovec_count    = 64;
 
-  void                write_queued();
-  void                leave_poll();
+  // Called by the thread that has read the next block.
+  void                write_read_block();
+
+  // Returns at once if another thread is writing, which then sends all there is. Requires the lock,
+  // and releases it.
+  void                write_queued(std::unique_lock<std::mutex> lock, uint32_t max_length);
 
   // These require the lock.
   bool                 is_block_started() const;
@@ -158,6 +166,7 @@ private:
 
   void                gather();
   static bool         is_block_read(Block& block);
+  bool                is_only_waiting_for_read();
   bool                wait_for_read();
   bool                gather_range(const void* data, uint32_t length, uint32_t max_length);
   void                gather_block(Block& block, uint32_t& quota, uint32_t max_length);
@@ -168,7 +177,7 @@ private:
   bool                has_report() const;
   bool                should_report_at_once() const;
 
-  // Used only by the thread of the pool.
+  // Used only by the thread that writes.
   void                encrypt_gathered();
   ssize_t             write_socket();
 
@@ -192,7 +201,9 @@ private:
 
   // Guarded by m_mutex.
   state_type              m_state{STATE_IDLE};
+  bool                    m_is_open{};
   bool                    m_is_writing{};
+  bool                    m_has_missed_event{};
   bool                    m_is_withdrawing{};
   int                     m_error{};
 
