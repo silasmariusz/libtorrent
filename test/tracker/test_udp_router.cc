@@ -3,6 +3,7 @@
 #include "test_udp_router.h"
 
 #include <cerrno>
+#include <limits>
 #include <netinet/in.h>
 #include <random>
 #include <sys/socket.h>
@@ -199,4 +200,34 @@ test_udp_router::test_timeout_callback() {
   CPPUNIT_ASSERT(!router.has_connection_id(req.id));
 
   router.close();
+}
+
+// A tunnel that goes away takes its interface with it, while the socket stays bound to the index.
+void
+test_udp_router::test_missing_network_interface() {
+#ifdef SO_BINDTOIFINDEX
+  silent_tracker tracker;
+  UdpRouter      router;
+  request        req;
+
+  router.open(AF_INET);
+
+  int index = std::numeric_limits<int>::max();
+
+  // The kernel doesn't check that there is such an interface, older ones don't have the option.
+  if (::setsockopt(router.file_descriptor(), SOL_SOCKET, SO_BINDTOIFINDEX, &index, sizeof(index)) != 0) {
+    router.close();
+    return;
+  }
+
+  CPPUNIT_ASSERT_NO_THROW(router.connect(tracker.address, req.params()));
+
+  CPPUNIT_ASSERT_EQUAL(1, req.writes);
+  CPPUNIT_ASSERT_EQUAL(ENODEV, req.error);
+
+  // It must not be left waiting for a socket that remains writable.
+  CPPUNIT_ASSERT(!router.has_connection_id(req.id));
+
+  router.close();
+#endif
 }
