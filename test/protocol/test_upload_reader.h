@@ -1,4 +1,5 @@
 #include <memory>
+#include <mutex>
 
 #include "data/chunk_list.h"
 #include "data/chunk_manager.h"
@@ -53,6 +54,8 @@ public:
 private:
   void request_blocks(uint32_t chunk_index, uint32_t first_block, uint32_t block_count);
 
+  std::unique_lock<std::mutex> hold_reads();
+
   bool is_next_block_ready();
   bool wait_until_next_block_is_ready();
   std::shared_ptr<torrent::ChunkReadTask> hand_over_next_block();
@@ -67,4 +70,6 @@ private:
 
   torrent::UploadReader::request_queue_type    m_requested_blocks;
   int                                          m_next_block_ready_calls{};
+
+  std::mutex                                   m_hold_mutex;
 };
