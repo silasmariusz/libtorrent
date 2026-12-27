@@ -19,6 +19,7 @@ class TestThreadPool : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_add_task_twice);
   CPPUNIT_TEST(test_many_tasks);
   CPPUNIT_TEST(test_event_is_woken_and_reported);
+  CPPUNIT_TEST(test_late_report);
   CPPUNIT_TEST(test_task_finishes_beside_reported_event);
   CPPUNIT_TEST(test_events_are_spread_over_the_threads);
   CPPUNIT_TEST(test_event_writes_on_edge);
@@ -47,6 +48,7 @@ public:
   void test_add_task_twice();
   void test_many_tasks();
   void test_event_is_woken_and_reported();
+  void test_late_report();
   void test_task_finishes_beside_reported_event();
   void test_events_are_spread_over_the_threads();
   void test_event_writes_on_edge();

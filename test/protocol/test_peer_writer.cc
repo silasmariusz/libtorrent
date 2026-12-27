@@ -381,6 +381,70 @@ TestPeerWriter::test_quota() {
 }
 
 void
+TestPeerWriter::test_reports_only_what_is_asked_for() {
+  auto connection = connect();
+  auto input      = create_blocks(0, 2);
+
+  input.report_limits = {0, 0, 0};
+  connection->add(std::move(input));
+
+  CPPUNIT_ASSERT(receive(*connection, 2 * (PeerWriter::header_size + block_size)));
+
+  usleep(20 * 1000);
+  m_main_thread->test_poll_events_without_cached_time();
+  CPPUNIT_ASSERT_EQUAL(0, connection->report_count);
+
+  // There is less than two blocks after the first is sent, but the quota is only for that one.
+  input               = create_blocks(2, 4);
+  input.quota         = block_size;
+  input.report_limits = {0, 2 * block_size, 0};
+  connection->add(std::move(input));
+
+  CPPUNIT_ASSERT(poll_until_true([&] { return connection->sent_block_bytes == 3 * block_size; }));
+  CPPUNIT_ASSERT_EQUAL(size_t{3}, connection->returned.size());
+
+  // A block that wasn't sent is always reported.
+  input               = PeerWriter::Input{};
+  input.report_limits = {0, 0, 0};
+  connection->add(std::move(input));
+
+  CPPUNIT_ASSERT(connection->writer->cancel_block(Piece(0, 3 * block_size, block_size)));
+  m_pool->wake_event(connection->writer);
+
+  CPPUNIT_ASSERT(poll_until_true([&] { return connection->returned.size() == 4; }));
+}
+
+// The writer may be done with everything between the report and the input that is made from it.
+void
+TestPeerWriter::test_reports_what_was_sent_before_it_was_asked_for() {
+  auto connection = connect();
+  auto input      = create_blocks(0, 1);
+
+  input.report_limits = {0, 0, 0};
+  connection->add(std::move(input));
+
+  CPPUNIT_ASSERT(receive(*connection, PeerWriter::header_size + block_size));
+  usleep(20 * 1000);
+
+  input               = PeerWriter::Input{};
+  input.report_limits = {0, 1, 0};
+  connection->add(std::move(input));
+
+  CPPUNIT_ASSERT(poll_until_true([&] { return connection->returned.size() == 1; }));
+
+  // It isn't woken again without anything to report.
+  int report_count = connection->report_count;
+
+  input               = PeerWriter::Input{};
+  input.report_limits = {0, 1, 0};
+
+  CPPUNIT_ASSERT(!connection->writer->add_input(std::move(input)));
+
+  m_main_thread->test_poll_events_without_cached_time();
+  CPPUNIT_ASSERT_EQUAL(report_count, connection->report_count);
+}
+
+void
 TestPeerWriter::test_block_of_several_ranges() {
   auto              connection = connect();
   PeerWriter::Input input;

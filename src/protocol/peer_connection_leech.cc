@@ -737,7 +737,7 @@ PeerConnection<type>::feed_writer() {
     throw;
   }
 
-  if (!input.empty() && m_writer->add_input(std::move(input)))
+  if (m_writer->add_input(std::move(input)))
     ThreadNet::thread_net()->peer_write_pool()->wake_event(m_writer);
 }
 
@@ -780,7 +780,12 @@ PeerConnection<type>::add_writer_input(PeerWriter::Input& input, const PeerWrite
     block_bytes += m_up.piece.length();
   }
 
-  input.quota = take_writer_quota(report, block_bytes);
+  input.quota         = take_writer_quota(report, block_bytes);
+  input.report_limits = writer_report_limits(report, input, block_bytes, max_block_bytes);
+
+  // Each block that was sent changes what is offered next.
+  if (type == download::Download::CONNECTION_INITIAL_SEED && block_bytes != 0)
+    input.report_limits.block_bytes = 1;
 }
 
 template<download::Download::ConnectionType type>

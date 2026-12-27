@@ -30,6 +30,8 @@ PeerWriter::add_input(Input&& input) {
   if (m_state == STATE_STOPPED)
     throw internal_error("PeerWriter::add_input() called after the writer was stopped.");
 
+  bool is_input_empty = input.empty();
+
   for (const auto& block : input.blocks)
     m_block_bytes += block.piece.length();
 
@@ -42,8 +44,13 @@ PeerWriter::add_input(Input&& input) {
     m_messages.insert(m_messages.end(), input.messages.begin(), input.messages.end());
 
   m_blocks.splice(m_blocks.end(), input.blocks);
+  m_report_limits = input.report_limits;
 
   if (m_state != STATE_IDLE)
+    return false;
+
+  // More may have been sent since the last report, which is then to be made now.
+  if (is_input_empty && !(has_report() && should_report_at_once()))
     return false;
 
   m_state = STATE_ACTIVE;
@@ -57,6 +64,8 @@ PeerWriter::take_report() {
   auto lock = std::scoped_lock(m_mutex);
 
   report.returned_blocks.swap(m_returned_blocks);
+  m_is_report_urgent = false;
+
   std::swap(report.sent_block_bytes, m_sent_block_bytes);
   std::swap(report.sent_other_bytes, m_sent_other_bytes);
 
@@ -107,7 +116,7 @@ bool
 PeerWriter::is_returning_blocks() {
   auto lock = std::scoped_lock(m_mutex);
 
-  return m_is_withdrawing || !m_returned_blocks.empty();
+  return m_is_withdrawing || m_is_report_urgent;
 }
 
 void
@@ -264,8 +273,9 @@ PeerWriter::write_queued() {
     m_error = result < 0 ? error : 0;
   }
 
-  auto state         = m_state;
-  bool should_report = has_report();
+  auto state          = m_state;
+  bool should_report  = has_report();
+  bool should_be_late = !should_report_at_once();
 
   m_is_writing = false;
   m_write_finished.notify_all();
@@ -281,7 +291,9 @@ PeerWriter::write_queued() {
   if (state == STATE_ACTIVE)
     wake();
 
-  if (should_report)
+  if (should_report && should_be_late)
+    report_later();
+  else if (should_report)
     report();
 }
 
@@ -417,7 +429,9 @@ PeerWriter::consume(uint32_t length) {
   if (!m_is_withdrawing)
     return;
 
-  m_is_withdrawing = false;
+  m_is_withdrawing   = false;
+  m_is_report_urgent = true;
+
   return_unstarted_blocks();
 }
 
@@ -443,7 +457,9 @@ PeerWriter::consume_block(uint32_t length) {
 
 void
 PeerWriter::return_block(block_list::iterator itr) {
-  m_block_bytes -= itr->size() - std::max(itr->position, header_size);
+  m_block_bytes      -= itr->size() - std::max(itr->position, header_size);
+  m_is_report_urgent  = true;
+
   m_returned_blocks.splice(m_returned_blocks.end(), m_blocks, itr);
 }
 
@@ -475,9 +491,20 @@ bool
 PeerWriter::has_report() const {
   return
     m_state == STATE_FAILED ||
+    m_is_report_urgent ||
     m_sent_block_bytes != 0 ||
     m_sent_other_bytes != 0 ||
     !m_returned_blocks.empty();
+}
+
+bool
+PeerWriter::should_report_at_once() const {
+  return
+    m_state == STATE_FAILED ||
+    m_is_report_urgent ||
+    m_message_bytes < m_report_limits.message_bytes ||
+    m_block_bytes < m_report_limits.block_bytes ||
+    m_quota < m_report_limits.quota;
 }
 
 void

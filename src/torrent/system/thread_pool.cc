@@ -153,12 +153,19 @@ PoolEvent::wake() {
 
 void
 PoolEvent::report() {
-  m_pool->report_event(shared_from_this());
+  m_pool->report_event(shared_from_this(), true);
+}
+
+void
+PoolEvent::report_later() {
+  m_pool->report_event(shared_from_this(), false);
 }
 
 ThreadPool::ThreadPool(const char* thread_name, size_t max_thread_count)
   : m_thread_name(thread_name),
     m_max_thread_count(max_thread_count) {
+
+  m_task_late_reports.slot() = [this] { receive_late_reports(); };
 }
 
 ThreadPool::~ThreadPool() {
@@ -255,6 +262,9 @@ ThreadPool::add_event(const event_ptr& event) {
   event->m_pool   = this;
   event->m_thread = thread;
 
+  if (!m_task_late_reports.is_scheduled())
+    this_thread::scheduler()->wait_for(&m_task_late_reports, late_report_interval);
+
   thread->wake_event(event);
   return true;
 }
@@ -285,6 +295,9 @@ ThreadPool::stop_threads() {
     return;
 
   m_is_stopped = true;
+
+  if (m_task_late_reports.is_scheduled())
+    this_thread::scheduler()->erase(&m_task_late_reports);
 
   {
     auto lock = std::scoped_lock(m_mutex);
@@ -388,23 +401,22 @@ ThreadPool::finish_task(task_ptr task) {
 }
 
 void
-ThreadPool::report_event(event_ptr event) {
-  bool should_signal{};
-
+ThreadPool::report_event(event_ptr event, bool should_wake_owner) {
   {
     auto lock = std::scoped_lock(m_mutex);
 
-    if (event->m_is_reported)
+    if (!event->m_is_reported) {
+      event->m_is_reported = true;
+      m_reported_events.push_back(std::move(event));
+    }
+
+    if (!should_wake_owner || m_is_report_signaled)
       return;
 
-    event->m_is_reported = true;
-    should_signal        = m_reported_events.empty();
-
-    m_reported_events.push_back(std::move(event));
+    m_is_report_signaled = true;
   }
 
-  if (should_signal)
-    m_event->send_signal();
+  m_event->send_signal();
 }
 
 // Any of the tasks may be cancelled, or the threads stopped, by the ones received before it.
@@ -442,6 +454,7 @@ ThreadPool::receive_reported_events() {
     auto lock = std::scoped_lock(m_mutex);
 
     reported_events.swap(m_reported_events);
+    m_is_report_signaled = false;
 
     for (auto& event : reported_events)
       event->m_is_reported = false;
@@ -454,6 +467,16 @@ ThreadPool::receive_reported_events() {
     if (!event->m_is_removed)
       event->event_reported();
   }
+}
+
+void
+ThreadPool::receive_late_reports() {
+  receive_reported_events();
+
+  bool has_events = std::any_of(m_threads.begin(), m_threads.end(), [](const auto& thread) { return thread->event_count() != 0; });
+
+  if (has_events && !m_is_stopped && !m_task_late_reports.is_scheduled())
+    this_thread::scheduler()->wait_for(&m_task_late_reports, late_report_interval);
 }
 
 } // namespace torrent::system

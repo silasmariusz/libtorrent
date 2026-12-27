@@ -7,6 +7,9 @@
 // A block may be handed over while it is being read from the disk. The thread that reads it wakes the
 // writer, so that it doesn't have to wait for the main thread.
 //
+// What was sent is reported at once only if the connection has asked for it, which it does when it
+// holds back something that is to be sent next. The report otherwise comes along with the next input.
+//
 // The writer has the socket's send side for itself, together with the encryption of it, and the
 // socket is closed in its thread. It sends until the socket is full and then waits for an edge
 // triggered event.
@@ -17,6 +20,7 @@
 #include <array>
 #include <condition_variable>
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -57,12 +61,23 @@ public:
 
   using block_list = std::list<Block>;
 
+  // Report at once when less than this is queued. The default is each time something was sent, zero is
+  // for what the connection has no more of.
+  struct ReportLimits {
+    static constexpr uint32_t always = std::numeric_limits<uint32_t>::max();
+
+    uint32_t            message_bytes{always};
+    uint32_t            block_bytes{always};
+    uint32_t            quota{always};
+  };
+
   struct Input {
     bool                empty() const        { return messages.empty() && blocks.empty() && quota == 0; }
 
     std::vector<char>   messages;
     block_list          blocks;
     uint32_t            quota{};
+    ReportLimits        report_limits;
   };
 
   // What has happened since the last report, and what is left.
@@ -91,7 +106,7 @@ public:
 
   // Called by the main thread:
 
-  // Returns true if the writer is to be woken.
+  // Returns true if the writer is to be woken. The input may be empty but for the limits.
   bool                add_input(Input&& input);
 
   Report              take_report();
@@ -103,7 +118,7 @@ public:
   bool                cancel_block(const Piece& piece);
   void                withdraw_blocks();
 
-  // True until the next report has the blocks that were taken back.
+  // True until the next report has the unsent blocks that were taken back.
   bool                is_returning_blocks();
 
   // Nothing is sent after this and all blocks are returned. Waits for a write that is running.
@@ -151,6 +166,7 @@ private:
   void                return_block(block_list::iterator itr);
   void                return_unstarted_blocks();
   bool                has_report() const;
+  bool                should_report_at_once() const;
 
   // Used only by the thread of the pool.
   void                encrypt_gathered();
@@ -189,7 +205,10 @@ private:
   std::vector<char>       m_messages;
   uint32_t                m_message_bytes{};
 
+  ReportLimits            m_report_limits;
+
   block_list              m_returned_blocks;
+  bool                    m_is_report_urgent{};
   uint32_t                m_sent_block_bytes{};
   uint32_t                m_sent_other_bytes{};
 };

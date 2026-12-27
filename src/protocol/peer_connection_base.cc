@@ -425,6 +425,31 @@ PeerConnectionBase::take_writer_quota(const PeerWriter::Report& report, uint32_t
   return quota;
 }
 
+// What the peer asks for next brings this thread here anyway, so the writer only needs to wake it for
+// what is held back now.
+PeerWriter::ReportLimits
+PeerConnectionBase::writer_report_limits(const PeerWriter::Report& report, const PeerWriter::Input& input, uint32_t block_bytes, uint32_t max_block_bytes) const {
+  uint32_t message_bytes = report.queued_message_bytes + input.messages.size();
+  uint32_t quota         = report.quota + input.quota;
+
+  PeerWriter::ReportLimits limits{0, 0, 0};
+
+  if (message_bytes >= max_message_bytes_ahead)
+    limits.message_bytes = max_message_bytes_ahead / 2;
+
+  // The choked connection leaves the throttle once the writer is done with its last block.
+  if (m_up.is_choked())
+    limits.block_bytes = std::min<uint32_t>(block_bytes, 1);
+  else if (block_bytes >= max_block_bytes)
+    limits.block_bytes = std::max<uint32_t>(max_block_bytes / 2, 1);
+
+  // The throttle calls those that have left it when there is more.
+  if (quota < block_bytes && m_up.protocol->throttle()->is_active(m_peer_chunks.upload_throttle()))
+    limits.quota = std::max<uint32_t>(quota / 2, 1);
+
+  return limits;
+}
+
 void
 PeerConnectionBase::release_writer_blocks(PeerWriter::block_list& blocks) {
   for (auto& block : blocks)

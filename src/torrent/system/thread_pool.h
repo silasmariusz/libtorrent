@@ -19,6 +19,7 @@
 #include <vector>
 #include <torrent/system/common.h>
 #include <torrent/system/event.h>
+#include <torrent/system/scheduler.h>
 
 namespace torrent::system {
 
@@ -84,8 +85,10 @@ protected:
   // lets the others go first.
   void                wake();
 
-  // Called by the thread of the pool.
+  // May be called by any thread until the threads of the pool are stopped. The second doesn't wake the
+  // owner of the pool, which receives the report with the next one that does, or after a moment.
   void                report();
+  void                report_later();
 
 private:
   ThreadPool*         m_pool{};
@@ -145,10 +148,13 @@ private:
   // Called by the threads of the pool. A thread that gets no task is idle.
   task_ptr            next_task(ThreadPoolThread* thread);
   void                finish_task(task_ptr task);
-  void                report_event(event_ptr event);
+  void                report_event(event_ptr event, bool should_wake_owner);
 
   void                receive_finished_tasks();
   void                receive_reported_events();
+  void                receive_late_reports();
+
+  static constexpr auto                          late_report_interval = std::chrono::milliseconds(250);
 
   const char*                                    m_thread_name;
   size_t                                         m_max_thread_count;
@@ -157,6 +163,7 @@ private:
   bool                                           m_is_stopped{};
 
   std::unique_ptr<ThreadPoolEvent>               m_event;
+  SchedulerEntry                                 m_task_late_reports;
   std::vector<std::unique_ptr<ThreadPoolThread>> m_threads;
 
   align_cacheline
@@ -167,6 +174,7 @@ private:
   std::deque<task_ptr>                           m_waiting_tasks;
   std::vector<task_ptr>                          m_finished_tasks;
   std::vector<event_ptr>                         m_reported_events;
+  bool                                           m_is_report_signaled{};
   std::vector<ThreadPoolThread*>                 m_idle_threads;
 };
 

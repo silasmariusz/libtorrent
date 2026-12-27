@@ -78,6 +78,8 @@ public:
 
   std::atomic<bool>            can_write{true};
 
+  std::atomic<bool>            should_report_later{};
+
   // The number of times the event wakes itself.
   std::atomic<int>             self_wakes{};
 
@@ -183,7 +185,10 @@ TestEvent::event_woken() {
     wake();
   }
 
-  report();
+  if (should_report_later)
+    report_later();
+  else
+    report();
 }
 
 void
@@ -547,6 +552,53 @@ TestThreadPool::test_event_is_woken_and_reported() {
   CPPUNIT_ASSERT(event->woken_count == 2);
   CPPUNIT_ASSERT(event->run_thread_id.load() == thread_id);
 
+  pool.remove_event(event);
+}
+
+void
+TestThreadPool::test_late_report() {
+  torrent::system::ThreadPool pool("test-pool", 4);
+
+  auto late_event = TestEvent::create();
+  auto event      = TestEvent::create();
+
+  late_event->should_report_later = true;
+
+  auto is_late_reported = [&] { return late_event->reported_count == 1; };
+
+  CPPUNIT_ASSERT(pool.add_event(late_event));
+  CPPUNIT_ASSERT(wait_for_true([&] { return late_event->woken_count == 1 && pool.idle_thread_count() == 1; }));
+
+  // The poll isn't told of it, only a moment passes.
+  m_main_thread->test_poll_events_without_cached_time();
+  m_main_thread->test_process_events_without_cached_time();
+  CPPUNIT_ASSERT(!is_late_reported());
+
+  m_main_thread->test_add_cached_time(1s);
+  m_main_thread->test_process_events_without_cached_time();
+  CPPUNIT_ASSERT(is_late_reported());
+
+  // It comes with the report of another.
+  pool.wake_event(late_event);
+  CPPUNIT_ASSERT(wait_for_true([&] { return late_event->woken_count == 2; }));
+  usleep(20 * 1000);
+  CPPUNIT_ASSERT(is_late_reported());
+
+  CPPUNIT_ASSERT(pool.add_event(event));
+  CPPUNIT_ASSERT(poll_until_true([&] { return event->reported_count == 1; }));
+  CPPUNIT_ASSERT(late_event->reported_count == 2);
+
+  // The owner is woken for what is urgent about an event that has a late report.
+  pool.wake_event(late_event);
+  CPPUNIT_ASSERT(wait_for_true([&] { return late_event->woken_count == 3; }));
+  usleep(20 * 1000);
+
+  late_event->should_report_later = false;
+  pool.wake_event(late_event);
+
+  CPPUNIT_ASSERT(poll_until_true([&] { return late_event->reported_count == 3; }));
+
+  pool.remove_event(late_event);
   pool.remove_event(event);
 }
 

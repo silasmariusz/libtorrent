@@ -128,6 +128,7 @@ protected:
 
   PeerWriter::Report  take_writer_report();
   uint32_t            take_writer_quota(const PeerWriter::Report& report, uint32_t block_bytes);
+  PeerWriter::ReportLimits writer_report_limits(const PeerWriter::Report& report, const PeerWriter::Input& input, uint32_t block_bytes, uint32_t max_block_bytes) const;
   void                release_writer_blocks(PeerWriter::block_list& blocks);
 
   void                insert_write();

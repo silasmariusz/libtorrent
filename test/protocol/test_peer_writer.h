@@ -15,6 +15,8 @@ class TestPeerWriter : public TestFixtureWithMainThread {
   CPPUNIT_TEST(test_messages_go_ahead_of_unstarted_blocks);
   CPPUNIT_TEST(test_full_socket);
   CPPUNIT_TEST(test_quota);
+  CPPUNIT_TEST(test_reports_only_what_is_asked_for);
+  CPPUNIT_TEST(test_reports_what_was_sent_before_it_was_asked_for);
   CPPUNIT_TEST(test_block_of_several_ranges);
   CPPUNIT_TEST(test_encrypted);
   CPPUNIT_TEST(test_waits_for_read);
@@ -38,6 +40,8 @@ public:
   void test_messages_go_ahead_of_unstarted_blocks();
   void test_full_socket();
   void test_quota();
+  void test_reports_only_what_is_asked_for();
+  void test_reports_what_was_sent_before_it_was_asked_for();
   void test_block_of_several_ranges();
   void test_encrypted();
   void test_waits_for_read();
